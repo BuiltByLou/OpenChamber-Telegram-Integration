@@ -1060,7 +1060,6 @@ server = createServiceServer({
 });
 try {
   await bridge.init();
-  await refreshSettings();
   await new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(port, "127.0.0.1", resolve);
@@ -1071,6 +1070,9 @@ try {
 }
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
+await refreshSettings().catch((error) => {
+  console.error(`[telegram] n\xE3o consegui carregar as op\xE7\xF5es: ${error instanceof Error ? error.message : String(error)}`);
+});
 var refreshLoop = async () => {
   while (!stopping) {
     await new Promise((resolve) => setTimeout(resolve, refreshMs));

@@ -148,7 +148,6 @@ server = createServiceServer({
 
 try {
   await bridge.init();
-  await refreshSettings();
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, '127.0.0.1', resolve);
@@ -160,6 +159,10 @@ try {
 
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
+
+await refreshSettings().catch((error) => {
+  console.error(`[telegram] não consegui carregar as opções: ${error instanceof Error ? error.message : String(error)}`);
+});
 
 const refreshLoop = async () => {
   while (!stopping) {
