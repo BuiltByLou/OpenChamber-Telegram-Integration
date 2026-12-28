@@ -13,6 +13,7 @@ The extension only carries messages, replies and agent requests between Telegram
 - One persistent OpenChamber Chat session per Telegram chat, created with the configured agent.
 - `/new`, `/stop`, `/status` and `/help` commands.
 - Agent final replies delivered back to Telegram, split at 4096 characters.
+- **Typing indicator** in Telegram (`sendChatAction: typing`) while the agent works on a reply, refreshed every 4 seconds and stopped when the reply or a permission/question request arrives. It can be turned off in the options.
 - Failed turns reported to the chat.
 - Permission requests forwarded with **Allow / Deny** buttons.
 - Single-field agent questions forwarded and answered from Telegram:
@@ -61,8 +62,9 @@ Enter the absolute path of this repository (the folder containing `package.json`
 | **Bot token** | Token from @BotFather. Stored as a secret by OpenChamber and read only by the extension's local service. |
 | **Allowed users** | Numeric Telegram user IDs allowed to talk to the bot, separated by commas (for example `123456789, 987654321`). An empty or invalid list blocks every user and shows a configuration note on the extension card. |
 | **Agent** | OpenCode agent ID used when a new conversation is created (for example `dev`). Leave empty to use the OpenCode default agent. |
+| **Typing indicator** | On by default. Shows “typing…” in Telegram while the agent is working on a reply. Turn it off to send no `sendChatAction` requests. |
 
-If the token is missing or Telegram rejects it, the service does not poll and the extension card shows what needs fixing. Correcting the options is enough; no restart is required.
+If the token is missing or Telegram rejects it, the service does not poll and the extension card shows what needs fixing. Correcting the options is enough; no restart is required. Turning the typing indicator off takes effect immediately and stops an active indicator.
 
 ## Commands
 
@@ -102,6 +104,7 @@ The extension is a single OpenChamber package with an always-on local service an
 - OpenChamber starts the bundled `service/main.js` on loopback and passes it a service token, a callback URL and a private data folder. The service authenticates every host call and every incoming request.
 - The service polls Telegram with `getUpdates`. Incoming private messages are checked against **Allowed users**; everyone else and all group messages are ignored.
 - The first accepted message in a Telegram chat calls `sessions.start` with `projectId: "openchamber:chats"` and the configured agent. OpenChamber creates a Chat session and sends the message to the agent. Later messages use `sessions.send` on the same session. If the session no longer exists, the mapping is dropped and a new Chat session is created.
+- While the agent works, the service sends Telegram's `sendChatAction` (`typing`) for that chat, refreshing it every 4 seconds (Telegram shows it for about 5 seconds at a time). The indicator starts when a message, command answer or button press is sent to the host and stops as soon as an outbound Telegram message is sent or a session event delivers the reply, a failure, a permission request or a question. With **Typing indicator** off, no `sendChatAction` call is made.
 - The chat-to-session mapping and the Telegram update offset live in `state.json` in the extension's data folder. `/new` removes the mapping for that chat only; the old conversation remains in OpenChamber under **Chats**.
 - OpenChamber posts session events to the service's loopback `/session-events` endpoint:
   - `turn-finished` sends the final reply to the mapped Telegram chat.
@@ -148,6 +151,7 @@ service/src/            service source:
   server.js             loopback HTTP server (/health, /session-events)
   state.js              atomic JSON state store
   telegram.js           Telegram Bot API client
+  typing.js             repeated "typing…" chat action while the agent works
   format.js             message splitting for Telegram limits
 tests/                  Node test suite, including a fake Telegram + fake host end-to-end test
 ```

@@ -76,6 +76,22 @@ test('network failures become TelegramError without the token in the message', a
   );
 });
 
+test('sendChatAction posts the chat id and action', async () => {
+  const calls = [];
+  const telegram = createTelegram({
+    token: '123:secret',
+    baseUrl: 'http://tg.test',
+    fetchImpl: async (url, init) => {
+      calls.push({ method: url.split('/').pop(), body: JSON.parse(init.body) });
+      return jsonResponse({ ok: true, result: true });
+    },
+  });
+  await telegram.sendChatAction('42', 'typing');
+  assert.deepEqual(calls, [
+    { method: 'sendChatAction', body: { chat_id: '42', action: 'typing' } },
+  ]);
+});
+
 test('answerCallbackQuery and editMessageText call the right methods', async () => {
   const calls = [];
   const telegram = createTelegram({

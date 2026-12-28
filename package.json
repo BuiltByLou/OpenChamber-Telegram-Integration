@@ -1,6 +1,6 @@
 {
   "name": "openchamber-telegram",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "description": "OpenChamber extension that bridges Telegram private chats to OpenCode agents through OpenChamber Chats.",
@@ -40,6 +40,13 @@
               "type": "text",
               "label": "Agent",
               "description": "OpenCode agent ID used for new conversations (for example dev). Leave empty to use the default agent."
+            },
+            {
+              "id": "typing-indicator",
+              "type": "boolean",
+              "label": "Typing indicator",
+              "description": "Show \"typing…\" in Telegram while the agent is working on a reply.",
+              "default": true
             }
           ]
         }

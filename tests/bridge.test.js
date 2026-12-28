@@ -5,6 +5,7 @@ import { createBridge } from '../service/src/bridge.js';
 
 const settings = { token: '123:abc', 'allowed-users': '42', agent: 'dev' };
 const silentLogger = { info() {}, warn() {}, error() {} };
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function memoryStore(initial = { offset: 0, chats: {} }) {
   let state = structuredClone(initial);
@@ -25,6 +26,10 @@ function fakeTelegram() {
       const id = messageId++;
       calls.push({ method: 'sendMessage', chatId, text, replyMarkup, id });
       return { message_id: id };
+    },
+    async sendChatAction(chatId, action) {
+      calls.push({ method: 'sendChatAction', chatId, action });
+      return true;
     },
     async answerCallbackQuery(callbackQueryId, text) {
       calls.push({ method: 'answerCallbackQuery', callbackQueryId, text });
@@ -78,9 +83,9 @@ function fakeHost(overrides = {}) {
   };
 }
 
-async function setup({ settings: settingsOverride = {}, host: hostOverrides = {}, store = memoryStore(), telegram = fakeTelegram() } = {}) {
+async function setup({ settings: settingsOverride = {}, host: hostOverrides = {}, store = memoryStore(), telegram = fakeTelegram(), typingIntervalMs = 4000 } = {}) {
   const fake = fakeHost(hostOverrides);
-  const bridge = createBridge({ host: fake.host, telegram, store, logger: silentLogger });
+  const bridge = createBridge({ host: fake.host, telegram, store, logger: silentLogger, typingIntervalMs });
   await bridge.init();
   bridge.applySettings({ ...settings, ...settingsOverride });
   return { bridge, hostCalls: fake.calls, host: fake.host, telegram, store };
@@ -451,6 +456,49 @@ test('a multi-field form tells the user to answer in OpenChamber and does not sw
   assert.match(telegram.calls.at(-1).text, /OpenChamber/);
   await bridge.handleUpdate(message({ updateId: 2, text: 'mensagem normal' }));
   assert.deepEqual(hostCalls.at(-1), { method: 'send', sessionId: 'ses_1', prompt: 'mensagem normal' });
+});
+
+test('typing indicator is sent after a message, repeats, and stops when the turn finishes', async () => {
+  const { bridge, telegram } = await setup({ typingIntervalMs: 10 });
+  await bridge.handleUpdate(message({ updateId: 1, text: 'primeira' }));
+  const typingCalls = () => telegram.calls.filter((call) => call.method === 'sendChatAction' && call.chatId === '100' && call.action === 'typing');
+  assert.equal(typingCalls().length, 1);
+  await sleep(35);
+  assert.ok(typingCalls().length >= 2, `expected repeated typing actions, got ${typingCalls().length}`);
+
+  await bridge.handleSessionEvent(sessionEvent({
+    type: 'turn-finished',
+    content: { type: 'turn-finished', sessionTitle: null, reply: 'Receita pronta', replyTruncated: false },
+  }));
+  const afterReply = typingCalls().length;
+  await sleep(35);
+  assert.equal(typingCalls().length, afterReply);
+});
+
+test('typing indicator option off sends no chat action', async () => {
+  const { bridge, telegram } = await setup({ settings: { 'typing-indicator': 'false' }, typingIntervalMs: 10 });
+  await bridge.handleUpdate(message({ updateId: 1, text: 'primeira' }));
+  await sleep(30);
+  assert.equal(telegram.calls.some((call) => call.method === 'sendChatAction'), false);
+});
+
+test('typing indicator resumes after a permission button is pressed', async () => {
+  const { bridge, telegram } = await setup({ typingIntervalMs: 4000 });
+  await bridge.handleUpdate(message({ updateId: 1, text: 'primeira' }));
+  await bridge.handleSessionEvent(sessionEvent({
+    type: 'permission-asked',
+    permission: { requestId: 'perm_typing' },
+    content: { type: 'permission-asked', sessionTitle: null, action: 'shell', resources: ['yt-dlp'], message: null },
+  }));
+  const prompt = telegram.calls.find((call) => call.method === 'sendMessage' && call.replyMarkup);
+  const allow = prompt.replyMarkup.inline_keyboard.flat()[0];
+  const before = telegram.calls.filter((call) => call.method === 'sendChatAction').length;
+  await bridge.handleUpdate(callback({ updateId: 2, data: allow.callback_data, messageId: prompt.id, text: prompt.text }));
+  assert.equal(telegram.calls.filter((call) => call.method === 'sendChatAction').length, before + 1);
+  await bridge.handleSessionEvent(sessionEvent({
+    type: 'turn-finished',
+    content: { type: 'turn-finished', sessionTitle: null, reply: 'feito', replyTruncated: false },
+  }));
 });
 
 test('applying new settings updates the allowed users without restarting', async () => {

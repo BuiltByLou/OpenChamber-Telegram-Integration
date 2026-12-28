@@ -21,6 +21,14 @@ test('empty agent means the default OpenCode agent', () => {
   assert.equal(parsed.agent, null);
 });
 
+test('typing indicator defaults to on and understands boolean strings', () => {
+  assert.equal(parseSettings({ token: '123:abc', 'allowed-users': '42' }).typingIndicator, true);
+  assert.equal(parseSettings({ token: '123:abc', 'allowed-users': '42', 'typing-indicator': 'true' }).typingIndicator, true);
+  assert.equal(parseSettings({ token: '123:abc', 'allowed-users': '42', 'typing-indicator': 'false' }).typingIndicator, false);
+  assert.equal(parseSettings({ token: '123:abc', 'allowed-users': '42', 'typing-indicator': false }).typingIndicator, false);
+  assert.equal(parseSettings({ token: '123:abc', 'allowed-users': '42', 'typing-indicator': 'surprise' }).typingIndicator, true);
+});
+
 test('missing token reports a configuration problem naming Token', () => {
   const parsed = parseSettings({ 'allowed-users': '42', agent: 'dev' });
   assert.equal(parsed.token, null);

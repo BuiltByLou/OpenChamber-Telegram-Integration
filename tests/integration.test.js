@@ -57,7 +57,7 @@ const freePort = async () => {
 
 function createFakeTelegram() {
   const updates = [];
-  const calls = { getMe: 0, sendMessage: [], answerCallbackQuery: [], editMessageText: [] };
+  const calls = { getMe: 0, sendMessage: [], sendChatAction: [], answerCallbackQuery: [], editMessageText: [] };
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const prefix = `/bot${TELEGRAM_TOKEN}/`;
@@ -80,6 +80,11 @@ function createFakeTelegram() {
     if (method === 'sendMessage') {
       calls.sendMessage.push({ chatId: String(body.chat_id), text: body.text, replyMarkup: body.reply_markup });
       respond(res, 200, { ok: true, result: { message_id: 1000 + calls.sendMessage.length } });
+      return;
+    }
+    if (method === 'sendChatAction') {
+      calls.sendChatAction.push({ chatId: String(body.chat_id), action: body.action });
+      respond(res, 200, { ok: true, result: true });
       return;
     }
     if (method === 'answerCallbackQuery') {
@@ -185,6 +190,8 @@ test('built service bridges Telegram messages and session events end to end', as
     await waitFor(() => host.calls.some((call) => call.method === 'sessions.start'), { label: 'sessions.start' });
     const start = host.calls.find((call) => call.method === 'sessions.start');
     assert.deepEqual(start.input, { prompt: 'https://tiktok.com/recipe/1', projectId: 'openchamber:chats', agent: 'dev' });
+    await waitFor(() => telegram.calls.sendChatAction.length >= 1, { label: 'Telegram typing indicator' });
+    assert.deepEqual(telegram.calls.sendChatAction[0], { chatId: '100', action: 'typing' });
 
     const event = {
       v: 1,

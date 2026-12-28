@@ -287,9 +287,18 @@ var CONTROLLERS = new Set(SURFACE_CONTROLLERS);
 
 // service/src/config.js
 var splitEntries = (value) => String(value ?? "").split(/[\s,;]+/).filter(Boolean);
+var parseBoolean = (value, fallback) => {
+  if (value === void 0 || value === null || value === "") return fallback;
+  if (typeof value === "boolean") return value;
+  const normalized = String(value).trim().toLowerCase();
+  if (["true", "1", "on", "yes"].includes(normalized)) return true;
+  if (["false", "0", "off", "no"].includes(normalized)) return false;
+  return fallback;
+};
 function parseSettings(raw = {}) {
   const token = typeof raw.token === "string" ? raw.token.trim() : "";
   const agent = typeof raw.agent === "string" && raw.agent.trim() ? raw.agent.trim() : null;
+  const typingIndicator = parseBoolean(raw["typing-indicator"], true);
   const allowedUsers = /* @__PURE__ */ new Set();
   const invalidAllowedUsers = [];
   for (const entry of splitEntries(raw["allowed-users"])) {
@@ -306,6 +315,7 @@ function parseSettings(raw = {}) {
   return {
     token: token || null,
     agent,
+    typingIndicator,
     allowedUsers,
     invalidAllowedUsers,
     problem
@@ -372,6 +382,52 @@ function createStateStore(filePath) {
   return { load, save };
 }
 
+// service/src/typing.js
+function createTypingIndicator({ telegram: telegram2, isEnabled, logger = console, intervalMs = 4e3 }) {
+  const timers = /* @__PURE__ */ new Map();
+  const stop = (chatId) => {
+    const timer = timers.get(chatId);
+    if (timer) clearTimeout(timer);
+    timers.delete(chatId);
+  };
+  const stopAll = () => {
+    for (const chatId of [...timers.keys()]) stop(chatId);
+  };
+  const tick = async (chatId) => {
+    if (!timers.has(chatId)) return;
+    if (!isEnabled()) {
+      stop(chatId);
+      return;
+    }
+    try {
+      await telegram2.sendChatAction(chatId, "typing");
+    } catch (error) {
+      logger.warn(`[telegram] falha ao mostrar o indicador de escrita: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (!timers.has(chatId)) return;
+    if (!isEnabled()) {
+      stop(chatId);
+      return;
+    }
+    const timer = setTimeout(() => {
+      void tick(chatId);
+    }, intervalMs);
+    timer.unref?.();
+    timers.set(chatId, timer);
+  };
+  const start = (chatId) => {
+    if (!isEnabled() || timers.has(chatId)) return;
+    timers.set(chatId, null);
+    void tick(chatId);
+  };
+  return {
+    start,
+    stop,
+    stopAll,
+    isActive: (chatId) => timers.has(chatId)
+  };
+}
+
 // service/src/bridge.js
 var CHATS_PROJECT_ID = "openchamber:chats";
 var HELP_TEXT = [
@@ -385,10 +441,16 @@ var HELP_TEXT = [
 ].join("\n");
 var truncate = (text, limit = 4096) => text.length <= limit ? text : `${text.slice(0, limit - 1)}\u2026`;
 var short = (text, limit = 80) => text.length <= limit ? text : `${text.slice(0, limit - 1)}\u2026`;
-function createBridge({ host: host2, telegram: telegram2, store: store2, logger = console }) {
+function createBridge({ host: host2, telegram: telegram2, store: store2, logger = console, typingIntervalMs = 4e3 }) {
   let state = emptyState();
   let config = parseSettings({});
   let pendingSequence = 0;
+  const typing = createTypingIndicator({
+    telegram: telegram2,
+    isEnabled: () => config.typingIndicator,
+    logger,
+    intervalMs: typingIntervalMs
+  });
   const pendingPermissions = /* @__PURE__ */ new Map();
   const pendingChoices = /* @__PURE__ */ new Map();
   const pendingText = /* @__PURE__ */ new Map();
@@ -405,6 +467,7 @@ function createBridge({ host: host2, telegram: telegram2, store: store2, logger 
   };
   const applySettings = (raw) => {
     config = parseSettings(raw);
+    if (!config.typingIndicator) typing.stopAll();
     return config;
   };
   const persist = async () => {
@@ -416,6 +479,7 @@ function createBridge({ host: host2, telegram: telegram2, store: store2, logger 
   };
   const isAllowed = (userId) => config.allowedUsers.has(String(userId));
   const send = async (chatId, text, replyMarkup) => {
+    typing.stop(chatId);
     try {
       return await telegram2.sendMessage(chatId, truncate(text), replyMarkup);
     } catch (error) {
@@ -438,6 +502,7 @@ function createBridge({ host: host2, telegram: telegram2, store: store2, logger 
     }
   };
   const clearPendingForChat = (chatId) => {
+    typing.stop(chatId);
     pendingText.delete(chatId);
     for (const [id, pending] of pendingChoices) if (pending.chatId === chatId) pendingChoices.delete(id);
     for (const [id, pending] of pendingPermissions) if (pending.chatId === chatId) pendingPermissions.delete(id);
@@ -447,6 +512,7 @@ function createBridge({ host: host2, telegram: telegram2, store: store2, logger 
     return null;
   };
   const startSession = async (chatId, prompt) => {
+    typing.start(chatId);
     try {
       const started = await host2.sessions.start({
         prompt,
@@ -460,6 +526,7 @@ function createBridge({ host: host2, telegram: telegram2, store: store2, logger 
     }
   };
   const sendToSession = async (chatId, sessionId, prompt) => {
+    typing.start(chatId);
     try {
       await host2.sessions.send(sessionId, prompt);
     } catch (error) {
@@ -486,6 +553,7 @@ function createBridge({ host: host2, telegram: telegram2, store: store2, logger 
       await host2.sessions.answerForm(pending.sessionId, pending.formId, { [pending.key]: value });
       pendingText.delete(chatId);
       await send(chatId, "\u2705 Resposta enviada.");
+      typing.start(chatId);
     } catch (error) {
       pendingText.delete(chatId);
       if (error?.code === "NOT_FOUND" || error?.code === "NO_SESSION") {
@@ -585,6 +653,7 @@ Sess\xE3o: ${sessionId}`);
         await editMessage(chatId, messageId, `${original}
 
 ${action === "allow" ? "\u2705 Permitido" : "\u274C Negado"}`, { inline_keyboard: [] });
+        typing.start(chatId);
       } catch (error) {
         pendingPermissions.delete(id);
         await answerCallback(callbackQuery.id, "N\xE3o consegui responder.");
@@ -607,6 +676,7 @@ ${action === "allow" ? "\u2705 Permitido" : "\u274C Negado"}`, { inline_keyboard
         await editMessage(chatId, messageId, `${original}
 
 \u2705 ${option.label}`, { inline_keyboard: [] });
+        typing.start(chatId);
       } catch (error) {
         pendingChoices.delete(id);
         await answerCallback(callbackQuery.id, "N\xE3o consegui responder.");
@@ -740,7 +810,8 @@ Este tipo de pergunta s\xF3 pode ser respondido no OpenChamber.`);
     getConfig,
     setOffset,
     handleUpdate,
-    handleSessionEvent
+    handleSessionEvent,
+    dispose: () => typing.stopAll()
   };
 }
 
@@ -930,6 +1001,10 @@ function createTelegram({ token, baseUrl = "https://api.telegram.org", fetchImpl
       text,
       ...replyMarkup ? { reply_markup: replyMarkup } : {}
     }),
+    sendChatAction: (chatId, action = "typing") => call("sendChatAction", {
+      chat_id: chatId,
+      action
+    }),
     answerCallbackQuery: (callbackQueryId, text) => call("answerCallbackQuery", {
       callback_query_id: callbackQueryId,
       ...text ? { text } : {}
@@ -960,6 +1035,10 @@ var telegram = {
   sendMessage: (...args) => {
     if (!currentTelegram) throw new Error("Telegram token is not configured.");
     return currentTelegram.sendMessage(...args);
+  },
+  sendChatAction: (...args) => {
+    if (!currentTelegram) throw new Error("Telegram token is not configured.");
+    return currentTelegram.sendChatAction(...args);
   },
   answerCallbackQuery: (...args) => {
     if (!currentTelegram) throw new Error("Telegram token is not configured.");
@@ -1005,6 +1084,7 @@ var startPoller = (token) => {
     logger: console,
     onUnauthorized: () => {
       invalidToken = token;
+      bridge.dispose();
       void setNote("Token do Telegram inv\xE1lido. Corrige o campo Token nas op\xE7\xF5es da extens\xE3o.");
     }
   }).catch((error) => {
@@ -1027,6 +1107,7 @@ var refreshSettings = async () => {
   const parsed = bridge.applySettings(raw);
   if (parsed.token !== configuredToken) {
     stopPoller();
+    bridge.dispose();
     configuredToken = parsed.token;
     invalidToken = null;
     currentTelegram = null;
@@ -1034,6 +1115,7 @@ var refreshSettings = async () => {
   }
   if (parsed.problem) {
     stopPoller();
+    bridge.dispose();
     await setNote(parsed.problem);
     return;
   }
@@ -1046,6 +1128,7 @@ var shutdown = async () => {
   if (stopping) return;
   stopping = true;
   stopPoller();
+  bridge.dispose();
   if (server) {
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(() => resolve()));

@@ -50,6 +50,10 @@ export function createTelegram({ token, baseUrl = 'https://api.telegram.org', fe
       text,
       ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
     }),
+    sendChatAction: (chatId, action = 'typing') => call('sendChatAction', {
+      chat_id: chatId,
+      action,
+    }),
     answerCallbackQuery: (callbackQueryId, text) => call('answerCallbackQuery', {
       callback_query_id: callbackQueryId,
       ...(text ? { text } : {}),

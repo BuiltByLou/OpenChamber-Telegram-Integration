@@ -33,6 +33,10 @@ const telegram = {
     if (!currentTelegram) throw new Error('Telegram token is not configured.');
     return currentTelegram.sendMessage(...args);
   },
+  sendChatAction: (...args) => {
+    if (!currentTelegram) throw new Error('Telegram token is not configured.');
+    return currentTelegram.sendChatAction(...args);
+  },
   answerCallbackQuery: (...args) => {
     if (!currentTelegram) throw new Error('Telegram token is not configured.');
     return currentTelegram.answerCallbackQuery(...args);
@@ -83,6 +87,7 @@ const startPoller = (token) => {
     logger: console,
     onUnauthorized: () => {
       invalidToken = token;
+      bridge.dispose();
       void setNote('Token do Telegram inválido. Corrige o campo Token nas opções da extensão.');
     },
   }).catch((error) => {
@@ -108,6 +113,7 @@ const refreshSettings = async () => {
 
   if (parsed.token !== configuredToken) {
     stopPoller();
+    bridge.dispose();
     configuredToken = parsed.token;
     invalidToken = null;
     currentTelegram = null;
@@ -116,6 +122,7 @@ const refreshSettings = async () => {
 
   if (parsed.problem) {
     stopPoller();
+    bridge.dispose();
     await setNote(parsed.problem);
     return;
   }
@@ -132,6 +139,7 @@ const shutdown = async () => {
   if (stopping) return;
   stopping = true;
   stopPoller();
+  bridge.dispose();
   if (server) {
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(() => resolve()));

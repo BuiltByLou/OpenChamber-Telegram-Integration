@@ -1,6 +1,7 @@
 import { parseSettings } from './config.js';
 import { splitMessage } from './format.js';
 import { emptyState } from './state.js';
+import { createTypingIndicator } from './typing.js';
 
 export const CHATS_PROJECT_ID = 'openchamber:chats';
 
@@ -17,10 +18,16 @@ const HELP_TEXT = [
 const truncate = (text, limit = 4096) => (text.length <= limit ? text : `${text.slice(0, limit - 1)}…`);
 const short = (text, limit = 80) => (text.length <= limit ? text : `${text.slice(0, limit - 1)}…`);
 
-export function createBridge({ host, telegram, store, logger = console }) {
+export function createBridge({ host, telegram, store, logger = console, typingIntervalMs = 4000 }) {
   let state = emptyState();
   let config = parseSettings({});
   let pendingSequence = 0;
+  const typing = createTypingIndicator({
+    telegram,
+    isEnabled: () => config.typingIndicator,
+    logger,
+    intervalMs: typingIntervalMs,
+  });
 
   const pendingPermissions = new Map();
   const pendingChoices = new Map();
@@ -42,6 +49,7 @@ export function createBridge({ host, telegram, store, logger = console }) {
 
   const applySettings = (raw) => {
     config = parseSettings(raw);
+    if (!config.typingIndicator) typing.stopAll();
     return config;
   };
 
@@ -56,6 +64,7 @@ export function createBridge({ host, telegram, store, logger = console }) {
   const isAllowed = (userId) => config.allowedUsers.has(String(userId));
 
   const send = async (chatId, text, replyMarkup) => {
+    typing.stop(chatId);
     try {
       return await telegram.sendMessage(chatId, truncate(text), replyMarkup);
     } catch (error) {
@@ -81,6 +90,7 @@ export function createBridge({ host, telegram, store, logger = console }) {
   };
 
   const clearPendingForChat = (chatId) => {
+    typing.stop(chatId);
     pendingText.delete(chatId);
     for (const [id, pending] of pendingChoices) if (pending.chatId === chatId) pendingChoices.delete(id);
     for (const [id, pending] of pendingPermissions) if (pending.chatId === chatId) pendingPermissions.delete(id);
@@ -92,6 +102,7 @@ export function createBridge({ host, telegram, store, logger = console }) {
   };
 
   const startSession = async (chatId, prompt) => {
+    typing.start(chatId);
     try {
       const started = await host.sessions.start({
         prompt,
@@ -106,6 +117,7 @@ export function createBridge({ host, telegram, store, logger = console }) {
   };
 
   const sendToSession = async (chatId, sessionId, prompt) => {
+    typing.start(chatId);
     try {
       await host.sessions.send(sessionId, prompt);
     } catch (error) {
@@ -133,6 +145,7 @@ export function createBridge({ host, telegram, store, logger = console }) {
       await host.sessions.answerForm(pending.sessionId, pending.formId, { [pending.key]: value });
       pendingText.delete(chatId);
       await send(chatId, '✅ Resposta enviada.');
+      typing.start(chatId);
     } catch (error) {
       pendingText.delete(chatId);
       if (error?.code === 'NOT_FOUND' || error?.code === 'NO_SESSION') {
@@ -241,6 +254,7 @@ export function createBridge({ host, telegram, store, logger = console }) {
         pendingPermissions.delete(id);
         await answerCallback(callbackQuery.id, action === 'allow' ? 'Permitido' : 'Negado');
         await editMessage(chatId, messageId, `${original}\n\n${action === 'allow' ? '✅ Permitido' : '❌ Negado'}`, { inline_keyboard: [] });
+        typing.start(chatId);
       } catch (error) {
         pendingPermissions.delete(id);
         await answerCallback(callbackQuery.id, 'Não consegui responder.');
@@ -262,6 +276,7 @@ export function createBridge({ host, telegram, store, logger = console }) {
         pendingChoices.delete(id);
         await answerCallback(callbackQuery.id, 'Respondido');
         await editMessage(chatId, messageId, `${original}\n\n✅ ${option.label}`, { inline_keyboard: [] });
+        typing.start(chatId);
       } catch (error) {
         pendingChoices.delete(id);
         await answerCallback(callbackQuery.id, 'Não consegui responder.');
@@ -404,5 +419,6 @@ export function createBridge({ host, telegram, store, logger = console }) {
     setOffset,
     handleUpdate,
     handleSessionEvent,
+    dispose: () => typing.stopAll(),
   };
 }
