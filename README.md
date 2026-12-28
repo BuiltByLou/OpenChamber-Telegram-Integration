@@ -82,7 +82,7 @@ Configuration moved from the fixed **Settings → Extensions** fields into the e
 | **Name** | Label for the bot, 1 to 64 characters. |
 | **Bot token** | Token from @BotFather. Required when adding a bot; leave blank while editing to keep the saved token. Never shown again by the panel or the service's public API. |
 | **Allowed users** | Numeric Telegram user IDs, separated by commas or spaces. `telegram:` and `tg:` prefixes are accepted and normalized. Invalid entries are rejected. |
-| **Agent** | Dropdown of available visible primary agents for new conversations, plus **Default agent** (empty value, uses the OpenCode default). The list includes built-in `build` and `plan` and custom primary agents from OpenCode configuration; hidden, disabled and subagent-only agents are left out. A bot whose saved agent is not in the current list still shows it as “(current)” so saving other fields does not lose it. |
+| **Agent** | Dropdown of available visible primary agents for new conversations, plus **Default agent** (empty value, uses the OpenCode default). The list includes built-in `build` and `plan` and custom primary agents from OpenCode configuration; hidden, disabled and subagent-only agents are left out. Long agent descriptions are shortened in the dropdown so agent names stay visible. A bot whose saved agent is not in the current list still shows it as “(current)” so saving other fields does not lose it. |
 | **Typing indicator** | Global switch for all bots; on by default. |
 
 Each bot card shows a status badge: **Running**, **Token rejected**, **Error**, **Starting** or **Stopped**. If a bot's token is rejected, the extension card in **Settings → Extensions** also shows a configuration note naming the bot.

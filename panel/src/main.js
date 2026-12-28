@@ -10,6 +10,7 @@ import {
 } from '@openchamber/sdk/ui';
 
 import { validateBotInput } from '../../shared/bot-validation.js';
+import { buildAgentOptions } from './agent-options.js';
 
 const host = connectHost();
 const root = document.querySelector('#root');
@@ -30,25 +31,7 @@ const normalizeAgents = (value) => ({
   agents: Array.isArray(value?.agents) ? value.agents.filter((agent) => agent && typeof agent.id === 'string') : [],
 });
 
-const agentOptions = (current = '') => {
-  const available = agents.agents ?? [];
-  const options = [{
-    id: '',
-    label: agents.defaultAgent ? `Default agent (${agents.defaultAgent})` : 'Default agent',
-    hint: 'Use the OpenCode default agent',
-  }];
-  for (const agent of available) {
-    options.push({
-      id: agent.id,
-      label: agent.name || agent.id,
-      ...(agent.description ? { hint: agent.description } : {}),
-    });
-  }
-  if (current && !available.some((agent) => agent.id === current)) {
-    options.push({ id: current, label: `${current} (current)`, hint: 'Not found in the current OpenCode configuration' });
-  }
-  return options;
-};
+const agentOptions = (current = '') => buildAgentOptions(agents, current);
 
 let mounted = false;
 let config = null;
@@ -217,7 +200,7 @@ const renderAddForm = () => {
     options: agentOptions(addDraft.agent),
     onChange: (value) => {
       addDraft.agent = value;
-      agentSelect.update({ value });
+      agentSelect.update({ value, options: agentOptions(value) });
     },
   });
   const handles = {
@@ -371,7 +354,7 @@ const renderBotCard = (bot) => {
       options: agentOptions(draft.agent),
       onChange: (value) => {
         draft.agent = value;
-        handles.agent.update({ value });
+        handles.agent.update({ value, options: agentOptions(value) });
       },
     }),
   };

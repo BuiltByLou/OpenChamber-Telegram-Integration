@@ -29,6 +29,8 @@
       .tg-card-toggle[aria-expanded="true"] .tg-chevron { margin: 2px 0 0 3px; transform: rotate(45deg); }
       .tg-card-body { margin-top: 12px; }
       .tg-card-body[hidden] { display: none; }
+      /* Keep agent names readable even when their descriptions are long. */
+      .tg-shell .oc-sdk-option-hint { flex: 0 1 auto; min-width: 0; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .tg-bot-card { margin-bottom: 10px; }
       .tg-bots { display: flex; flex-direction: column; }
       .tg-fields { display: flex; flex-direction: column; gap: 10px; }

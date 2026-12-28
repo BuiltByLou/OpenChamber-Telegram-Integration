@@ -3339,6 +3339,38 @@ ${GUEST_UI_LOOK_CSS}`;
     };
   }
 
+  // panel/src/agent-options.js
+  var AGENT_HINT_MAX = 72;
+  var shorten = (text, max = AGENT_HINT_MAX) => {
+    const value = String(text ?? "").replace(/\s+/g, " ").trim();
+    if (value.length <= max) return value;
+    return `${value.slice(0, max - 1).trimEnd()}\u2026`;
+  };
+  function buildAgentOptions({ defaultAgent = null, agents: agents2 = [] } = {}, current = "") {
+    const list = (Array.isArray(agents2) ? agents2 : []).filter((agent) => agent && typeof agent.id === "string");
+    const options = [{
+      id: "",
+      label: defaultAgent ? `Default agent (${defaultAgent})` : "Default agent",
+      hint: "Use the OpenCode default agent"
+    }];
+    for (const agent of list) {
+      const hint = shorten(agent.description);
+      options.push({
+        id: agent.id,
+        label: agent.name || agent.id,
+        ...hint ? { hint } : {}
+      });
+    }
+    if (current && !list.some((agent) => agent.id === current)) {
+      options.push({
+        id: current,
+        label: `${current} (current)`,
+        hint: "Not found in the current OpenCode configuration"
+      });
+    }
+    return options;
+  }
+
   // panel/src/main.js
   var host = connectHost();
   var root = document.querySelector("#root");
@@ -3356,25 +3388,7 @@ ${GUEST_UI_LOOK_CSS}`;
     defaultAgent: typeof value?.defaultAgent === "string" ? value.defaultAgent : null,
     agents: Array.isArray(value?.agents) ? value.agents.filter((agent) => agent && typeof agent.id === "string") : []
   });
-  var agentOptions = (current = "") => {
-    const available = agents.agents ?? [];
-    const options = [{
-      id: "",
-      label: agents.defaultAgent ? `Default agent (${agents.defaultAgent})` : "Default agent",
-      hint: "Use the OpenCode default agent"
-    }];
-    for (const agent of available) {
-      options.push({
-        id: agent.id,
-        label: agent.name || agent.id,
-        ...agent.description ? { hint: agent.description } : {}
-      });
-    }
-    if (current && !available.some((agent) => agent.id === current)) {
-      options.push({ id: current, label: `${current} (current)`, hint: "Not found in the current OpenCode configuration" });
-    }
-    return options;
-  };
+  var agentOptions = (current = "") => buildAgentOptions(agents, current);
   var mounted = false;
   var config = null;
   var drafts = /* @__PURE__ */ new Map();
@@ -3527,7 +3541,7 @@ ${GUEST_UI_LOOK_CSS}`;
       options: agentOptions(addDraft.agent),
       onChange: (value) => {
         addDraft.agent = value;
-        agentSelect.update({ value });
+        agentSelect.update({ value, options: agentOptions(value) });
       }
     });
     const handles = {
@@ -3682,7 +3696,7 @@ ${GUEST_UI_LOOK_CSS}`;
         options: agentOptions(draft.agent),
         onChange: (value) => {
           draft.agent = value;
-          handles.agent.update({ value });
+          handles.agent.update({ value, options: agentOptions(value) });
         }
       })
     };

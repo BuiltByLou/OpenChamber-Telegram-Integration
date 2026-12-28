@@ -1,6 +1,6 @@
 {
   "name": "openchamber-telegram",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "private": true,
   "type": "module",
   "description": "OpenChamber extension that bridges Telegram private chats to OpenCode agents through OpenChamber Chats.",
