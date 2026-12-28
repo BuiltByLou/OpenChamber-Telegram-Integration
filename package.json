@@ -1,0 +1,71 @@
+{
+  "name": "openchamber-telegram",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "OpenChamber extension that bridges Telegram private chats to OpenCode agents through OpenChamber Chats.",
+  "scripts": {
+    "build": "esbuild service/src/main.js --bundle --platform=node --format=esm --target=node24 --outfile=service/main.js",
+    "test": "node --test tests/*.test.js",
+    "check": "node scripts/check-guest.mjs ."
+  },
+  "openchamber": {
+    "apiVersion": 1,
+    "engines": {
+      "openchamber": ">=2.7.1"
+    },
+    "id": "telegram",
+    "name": "Telegram",
+    "icon": "send-plane-2",
+    "contributes": {
+      "settings": [
+        {
+          "title": "Telegram",
+          "fields": [
+            {
+              "id": "token",
+              "type": "text",
+              "label": "Bot token",
+              "description": "Token from @BotFather. Stored as a secret and read only by the extension's local service.",
+              "secret": true
+            },
+            {
+              "id": "allowed-users",
+              "type": "text",
+              "label": "Allowed users",
+              "description": "Numeric Telegram user IDs allowed to talk to the bot, separated by commas. Get yours from @userinfobot."
+            },
+            {
+              "id": "agent",
+              "type": "text",
+              "label": "Agent",
+              "description": "OpenCode agent ID used for new conversations (for example dev). Leave empty to use the default agent."
+            }
+          ]
+        }
+      ],
+      "service": {
+        "entry": "service/main.js",
+        "runtime": "host",
+        "keepRunning": true
+      },
+      "sessionControl": {
+        "content": true,
+        "answers": true
+      },
+      "sessionEvents": {
+        "events": [
+          "turn-finished",
+          "turn-failed",
+          "permission-asked",
+          "question-asked"
+        ],
+        "content": true
+      }
+    }
+  },
+  "devDependencies": {
+    "@openchamber/sdk": "^2.11.2",
+    "esbuild": "^0.28.2"
+  }
+}

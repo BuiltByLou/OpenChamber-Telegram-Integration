@@ -1,0 +1,25 @@
+node_modules/
+.DS_Store
+*.log
+
+# Internal planning docs — live in FlowPlan (Knowledge-Base), never GitHub
+/PRD.md
+/PDR*.md
+/ROADMAP.md
+/PLAN.md
+/replica/
+/docs/PRD.md
+/docs/ROADMAP.md
+/docs/MATRIX.md
+/docs/PERFORMANCE.md
+/docs/superpowers/
+/docs/plans/
+/docs/specs/
+/docs/spikes/
+/docs/reviews/
+/docs/internal/
+/internal/
+/scratch/
+/.worktrees/
+/.opencode/
+/.claude/

@@ -1,0 +1,1081 @@
+// service/src/main.js
+import os from "node:os";
+import path2 from "node:path";
+
+// node_modules/@openchamber/sdk/dist/scrollbar-style.js
+var GUEST_SCROLLING_ATTRIBUTE = "data-oc-scrolling";
+var GUEST_SCROLLBAR_CSS = `
+:root {
+  /* Quiet at rest like the app's own thumbs; hover gives a clear grab target. */
+  --oc-scrollbar-thumb: color-mix(in srgb, var(--oc-muted, currentColor) 18%, transparent);
+  --oc-scrollbar-thumb-hover: color-mix(in srgb, var(--oc-muted, currentColor) 36%, transparent);
+  scrollbar-gutter: stable;
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+:hover, [${GUEST_SCROLLING_ATTRIBUTE}] {
+  scrollbar-color: var(--oc-scrollbar-thumb) transparent;
+}
+/* Chromium's standard scrollbar properties otherwise override its pseudo-elements. */
+@supports selector(::-webkit-scrollbar) {
+  *, :hover, [${GUEST_SCROLLING_ATTRIBUTE}] { scrollbar-width: auto; scrollbar-color: auto; }
+  ::-webkit-scrollbar { width: 6px; height: 6px; background: transparent; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    background: transparent;
+    border-radius: 999px;
+    min-width: 24px;
+    min-height: 24px;
+  }
+  :hover::-webkit-scrollbar-thumb, [${GUEST_SCROLLING_ATTRIBUTE}]::-webkit-scrollbar-thumb { background: var(--oc-scrollbar-thumb); }
+  ::-webkit-scrollbar-thumb:hover { background: var(--oc-scrollbar-thumb-hover); }
+  ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+}
+@media (forced-colors: active) {
+  *, :hover, [${GUEST_SCROLLING_ATTRIBUTE}] { scrollbar-color: auto; }
+  ::-webkit-scrollbar-thumb, ::-webkit-scrollbar-thumb:hover { background: CanvasText; }
+}
+`;
+function installGuestScrollbarActivity(doc) {
+  const root = doc.documentElement;
+  if (root.hasAttribute("data-oc-scrollbar-activity"))
+    return;
+  root.setAttribute("data-oc-scrollbar-activity", "");
+  const timers = /* @__PURE__ */ new WeakMap();
+  doc.addEventListener("scroll", (event) => {
+    const target = event.target === doc ? root : event.target;
+    if (!(target instanceof Element))
+      return;
+    if (!target.hasAttribute("data-oc-scrolling"))
+      target.setAttribute("data-oc-scrolling", "");
+    const pending = timers.get(target);
+    if (pending !== void 0)
+      clearTimeout(pending);
+    timers.set(target, setTimeout(() => {
+      timers.delete(target);
+      target.removeAttribute("data-oc-scrolling");
+    }, 1e3));
+  }, { capture: true, passive: true });
+}
+var GUEST_SCROLLBAR_SCRIPT = `(${installGuestScrollbarActivity.toString()})(document);`;
+
+// node_modules/@openchamber/sdk/dist/manifest.js
+var GUEST_PROVIDER_LOGO_BYTES_MAX = 1024 * 1024;
+var TRACKER_URL_TOKENS = ["{id}", "{segment}", "{segments+}"];
+var TRACKER_URL_TOKEN_SET = new Set(TRACKER_URL_TOKENS);
+
+// node_modules/@openchamber/sdk/dist/session-events.js
+var GUEST_SESSION_EVENT_TYPES = [
+  "turn-finished",
+  "turn-failed",
+  "permission-asked",
+  "question-asked",
+  "turn-started",
+  "session-created",
+  "session-archived",
+  "session-deleted"
+];
+var SESSION_EVENTS_WIRE_VERSION = 1;
+var SESSION_EVENTS_IDLE_MS = 10 * 6e4;
+var EVENT_TYPES = new Set(GUEST_SESSION_EVENT_TYPES);
+var isGuestSessionEventType = (value) => EVENT_TYPES.has(value);
+var readSessionEventRequest = (body) => {
+  let wire;
+  try {
+    const parsed = JSON.parse(body);
+    if (Object(parsed) !== parsed || parsed === null)
+      return null;
+    wire = parsed;
+  } catch {
+    return null;
+  }
+  const { v, requestId, event, content } = wire;
+  if (v !== SESSION_EVENTS_WIRE_VERSION)
+    return null;
+  if (String(requestId) !== requestId || requestId.length === 0)
+    return null;
+  if (Object(event) !== event || event === void 0)
+    return null;
+  const { id, type, at, session, project, linked, permission, question } = event;
+  if (String(id) !== id || id.length === 0)
+    return null;
+  if (String(type) !== type || !isGuestSessionEventType(type))
+    return null;
+  if (!Number.isFinite(at))
+    return null;
+  if (Object(session) !== session || session === void 0)
+    return null;
+  const sessionId = session.id;
+  if (String(sessionId) !== sessionId || sessionId.length === 0)
+    return null;
+  const parentId = session.parentId;
+  if (parentId !== null && (String(parentId) !== parentId || parentId.length === 0))
+    return null;
+  if (Object(project) !== project || project === void 0)
+    return null;
+  const directory = project.directory;
+  if (directory !== null && (String(directory) !== directory || directory.length === 0))
+    return null;
+  if (!Array.isArray(linked))
+    return null;
+  const request = {
+    v: SESSION_EVENTS_WIRE_VERSION,
+    requestId,
+    event: { id, type, at: Number(at), session: { id: sessionId, parentId }, project: { directory }, linked }
+  };
+  if (permission !== void 0) {
+    if (Object(permission) !== permission)
+      return null;
+    const permissionRequestId = permission.requestId;
+    if (String(permissionRequestId) !== permissionRequestId || permissionRequestId.length === 0)
+      return null;
+    request.event.permission = { requestId: permissionRequestId };
+  }
+  if (question !== void 0) {
+    if (Object(question) !== question)
+      return null;
+    const { kind, id: questionId } = question;
+    if (kind !== "form" && kind !== "page")
+      return null;
+    if (String(questionId) !== questionId || questionId.length === 0)
+      return null;
+    request.event.question = { kind, id: questionId };
+  }
+  if (content !== void 0) {
+    if (Object(content) !== content || content.type !== type)
+      return null;
+    request.content = content;
+  }
+  return request;
+};
+
+// node_modules/@openchamber/sdk/dist/service-host.js
+var SERVICE_HOST_PATH = "/service/call";
+var OPENCHAMBER_HOST_CALLBACK_URL_ENV = "OPENCHAMBER_HOST_CALLBACK_URL";
+var SERVICE_HOST_TIMEOUT_MS = 3e4;
+var SERVICE_SCHEDULE_IDLE_MS = 10 * 6e4;
+var MENTIONS_IDLE_MS = 10 * 6e4;
+var ServiceHostError = class extends Error {
+  code;
+  status;
+  constructor(message, code, status) {
+    super(message);
+    this.name = "ServiceHostError";
+    this.code = code;
+    this.status = status;
+  }
+};
+var createServiceHost = ({ env }) => {
+  const call = async (method, input) => {
+    const base = env[OPENCHAMBER_HOST_CALLBACK_URL_ENV];
+    const token = env.OPENCHAMBER_SERVICE_TOKEN;
+    if (!base || !token)
+      throw new ServiceHostError("This service was not started by OpenChamber.", "HOST_UNAVAILABLE", 0);
+    let response;
+    try {
+      response = await fetch(`${base.replace(/\/+$/, "")}${SERVICE_HOST_PATH}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ method, input }),
+        signal: AbortSignal.timeout(SERVICE_HOST_TIMEOUT_MS)
+      });
+    } catch {
+      throw new ServiceHostError("OpenChamber did not answer.", "HOST_UNAVAILABLE", 0);
+    }
+    const body = await response.json().catch(() => null);
+    if (response.ok && body?.result !== void 0)
+      return body.result;
+    throw new ServiceHostError(body?.error?.message ?? `OpenChamber answered HTTP ${response.status}.`, body?.error?.code ?? "HOST_UNAVAILABLE", response.status);
+  };
+  return {
+    sessions: {
+      start: (input) => call("sessions.start", input),
+      send: (sessionId, prompt) => call("sessions.send", { sessionId, prompt }),
+      retry: (sessionId) => call("sessions.retry", { sessionId }),
+      status: (sessionId) => call("sessions.status", { sessionId }),
+      lastReply: (sessionId) => call("sessions.lastReply", { sessionId }),
+      stop: (sessionId) => call("sessions.stop", { sessionId }),
+      answerPermission: (sessionId, requestId, answer) => call("sessions.answerPermission", { sessionId, requestId, ...answer }),
+      answerForm: (sessionId, formId, values, message) => call("sessions.answerForm", { sessionId, formId, values, ...message === void 0 ? {} : { message } })
+    },
+    setInstructions: (directory, text) => call("instructions.set", { directory, text }),
+    emit: (topic, data) => call("panels.emit", { topic, data }),
+    readSettings: () => call("settings.read", {}).then(({ settings }) => settings),
+    readLocale: () => call("locale.read", {}).then(({ locale }) => locale),
+    opencodePlugin: {
+      getOptions: () => call("opencodePlugin.getOptions", {}),
+      setOptions: (options, update) => {
+        const input = { options };
+        if (update?.unset !== void 0)
+          input.unset = update.unset;
+        if (update?.replace !== void 0)
+          input.replace = update.replace;
+        return call("opencodePlugin.setOptions", input);
+      }
+    },
+    needsConfiguration: (message) => call("status.set", { needsConfiguration: message }),
+    setMark: (target, mark) => call("marks.set", { target, mark }),
+    notify: (input) => call("notifications.send", input),
+    providerAccounts: {
+      list: () => call("providerAccounts.list", {}).then(({ providers }) => providers),
+      activate: (input) => call("providerAccounts.activate", input)
+    }
+  };
+};
+
+// node_modules/@openchamber/sdk/dist/contract.js
+var GUEST_FILE_STAT_KINDS = ["file", "directory", "other", "missing"];
+var GUEST_GENERATE_LATE_KEEP_MS = 60 * 6e4;
+var HOST_REQUEST_ERROR_CODES = [
+  "HOST_UNAVAILABLE",
+  "HOST_TIMEOUT",
+  "HOST_REJECTED",
+  "DISCONNECTED",
+  "DISABLED",
+  "BAD_PATH",
+  "NO_INTEGRATION",
+  "NO_SERVICE",
+  "SERVICE_FAILED",
+  "REQUEST_FAILED",
+  "RESPONSE_TOO_LARGE",
+  "NO_SESSION",
+  "SESSION_BUSY",
+  "NOT_GRANTED",
+  "NO_DIRECTORY",
+  "NOT_FOUND",
+  "FILE_TOO_LARGE",
+  "DENIED",
+  "NO_MODEL",
+  "MODEL_FAILED",
+  "TOO_MANY_NOTIFICATIONS",
+  "UNSUPPORTED"
+];
+var SERVICE_STATUS_VALUES = ["stopped", "starting", "ready", "failed"];
+var hostRequestErrorCodeSet = new Set(HOST_REQUEST_ERROR_CODES);
+var serviceStatusSet = new Set(SERVICE_STATUS_VALUES);
+var fileStatKindSet = new Set(GUEST_FILE_STAT_KINDS);
+
+// node_modules/@openchamber/sdk/dist/service-providers.js
+var BROWSER_CONTROL_ACTIONS = [
+  "browser.open",
+  "browser.snapshot",
+  "browser.click",
+  "browser.type",
+  "browser.select",
+  "browser.scroll",
+  "browser.back",
+  "browser.forward",
+  "browser.inspect",
+  "browser.capture",
+  "browser.resize",
+  "browser.close"
+];
+var BROWSER_PROVIDER_IDLE_MS = 10 * 6e4;
+var CONTROL_ACTIONS = new Set(BROWSER_CONTROL_ACTIONS);
+var SOURCE_CONTROL_PROVIDER_IDLE_MS = 10 * 6e4;
+var OPENCHAMBER_SERVICE_DATA_DIR = "OPENCHAMBER_SERVICE_DATA_DIR";
+var NOTIFICATIONS_PROVIDER_IDLE_MS = 10 * 6e4;
+var TRACKER_PROVIDER_IDLE_MS = 10 * 6e4;
+var QUOTA_PROVIDER_IDLE_MS = 10 * 6e4;
+
+// node_modules/@openchamber/sdk/dist/service-surface.js
+var SURFACE_CONTROLLERS = ["none", "agent", "user"];
+var CONTROLLERS = new Set(SURFACE_CONTROLLERS);
+
+// service/src/config.js
+var splitEntries = (value) => String(value ?? "").split(/[\s,;]+/).filter(Boolean);
+function parseSettings(raw = {}) {
+  const token = typeof raw.token === "string" ? raw.token.trim() : "";
+  const agent = typeof raw.agent === "string" && raw.agent.trim() ? raw.agent.trim() : null;
+  const allowedUsers = /* @__PURE__ */ new Set();
+  const invalidAllowedUsers = [];
+  for (const entry of splitEntries(raw["allowed-users"])) {
+    const id = entry.replace(/^(?:telegram|tg):/i, "");
+    if (/^\d+$/.test(id)) allowedUsers.add(id);
+    else invalidAllowedUsers.push(entry);
+  }
+  let problem = null;
+  if (!token) {
+    problem = "Falta o Token do bot do Telegram nas op\xE7\xF5es da extens\xE3o.";
+  } else if (allowedUsers.size === 0) {
+    problem = "Falta o Allowed User (ID num\xE9rico do Telegram) nas op\xE7\xF5es da extens\xE3o.";
+  }
+  return {
+    token: token || null,
+    agent,
+    allowedUsers,
+    invalidAllowedUsers,
+    problem
+  };
+}
+
+// service/src/format.js
+var TELEGRAM_MESSAGE_LIMIT = 4096;
+function splitMessage(text, limit = TELEGRAM_MESSAGE_LIMIT) {
+  if (text.length <= limit) return [text];
+  const chunks = [];
+  let rest = text;
+  while (rest.length > limit) {
+    const window2 = rest.slice(0, limit);
+    const newline = window2.lastIndexOf("\n");
+    const cut = newline > 0 ? newline + 1 : limit;
+    chunks.push(rest.slice(0, cut));
+    rest = rest.slice(cut);
+  }
+  if (rest.length > 0) chunks.push(rest);
+  return chunks;
+}
+
+// service/src/state.js
+import { mkdir, readFile, rename, writeFile, rm } from "node:fs/promises";
+import path from "node:path";
+var emptyState = () => ({ offset: 0, chats: {} });
+var isValid = (value) => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  if (!Number.isSafeInteger(value.offset) || value.offset < 0) return false;
+  if (!value.chats || typeof value.chats !== "object" || Array.isArray(value.chats)) return false;
+  return Object.entries(value.chats).every(([chatId, sessionId]) => /^-?\d+$/.test(chatId) && typeof sessionId === "string" && sessionId.length > 0);
+};
+function createStateStore(filePath) {
+  let writing = Promise.resolve();
+  let sequence = 0;
+  const load = async () => {
+    try {
+      const parsed = JSON.parse(await readFile(filePath, "utf8"));
+      return isValid(parsed) ? { offset: parsed.offset, chats: { ...parsed.chats } } : emptyState();
+    } catch {
+      return emptyState();
+    }
+  };
+  const write = async (state) => {
+    await mkdir(path.dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.tmp-${process.pid}-${++sequence}`;
+    try {
+      await writeFile(tmp, `${JSON.stringify(state, null, 2)}
+`, { encoding: "utf8", mode: 384 });
+      await rename(tmp, filePath);
+    } catch (error) {
+      await rm(tmp, { force: true }).catch(() => {
+      });
+      throw error;
+    }
+  };
+  const save = (state) => {
+    const run = writing.then(() => write({ offset: state.offset, chats: { ...state.chats } }));
+    writing = run.catch(() => {
+    });
+    return run;
+  };
+  return { load, save };
+}
+
+// service/src/bridge.js
+var CHATS_PROJECT_ID = "openchamber:chats";
+var HELP_TEXT = [
+  "Comandos:",
+  "/new \u2014 come\xE7a uma conversa nova",
+  "/stop \u2014 para o turno atual",
+  "/status \u2014 mostra a conversa e o estado",
+  "/help \u2014 mostra esta ajuda",
+  "",
+  "Envia uma mensagem ou link para falar com o agente."
+].join("\n");
+var truncate = (text, limit = 4096) => text.length <= limit ? text : `${text.slice(0, limit - 1)}\u2026`;
+var short = (text, limit = 80) => text.length <= limit ? text : `${text.slice(0, limit - 1)}\u2026`;
+function createBridge({ host: host2, telegram: telegram2, store: store2, logger = console }) {
+  let state = emptyState();
+  let config = parseSettings({});
+  let pendingSequence = 0;
+  const pendingPermissions = /* @__PURE__ */ new Map();
+  const pendingChoices = /* @__PURE__ */ new Map();
+  const pendingText = /* @__PURE__ */ new Map();
+  const init = async () => {
+    state = await store2.load();
+  };
+  const getState = () => state;
+  const getConfig = () => config;
+  const setOffset = async (offset) => {
+    if (!Number.isSafeInteger(offset) || offset < 0) return;
+    if (offset <= state.offset) return;
+    state.offset = offset;
+    await persist();
+  };
+  const applySettings = (raw) => {
+    config = parseSettings(raw);
+    return config;
+  };
+  const persist = async () => {
+    try {
+      await store2.save(state);
+    } catch (error) {
+      logger.error(`[telegram] n\xE3o consegui guardar o estado: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+  const isAllowed = (userId) => config.allowedUsers.has(String(userId));
+  const send = async (chatId, text, replyMarkup) => {
+    try {
+      return await telegram2.sendMessage(chatId, truncate(text), replyMarkup);
+    } catch (error) {
+      logger.error(`[telegram] falha ao enviar mensagem: ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }
+  };
+  const answerCallback = async (callbackQueryId, text) => {
+    try {
+      await telegram2.answerCallbackQuery(callbackQueryId, text);
+    } catch (error) {
+      logger.warn(`[telegram] falha ao responder ao callback: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+  const editMessage = async (chatId, messageId, text, replyMarkup) => {
+    try {
+      await telegram2.editMessageText(chatId, messageId, truncate(text), replyMarkup);
+    } catch (error) {
+      logger.warn(`[telegram] falha ao editar mensagem: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+  const clearPendingForChat = (chatId) => {
+    pendingText.delete(chatId);
+    for (const [id, pending] of pendingChoices) if (pending.chatId === chatId) pendingChoices.delete(id);
+    for (const [id, pending] of pendingPermissions) if (pending.chatId === chatId) pendingPermissions.delete(id);
+  };
+  const chatForSession = (sessionId) => {
+    for (const [chatId, mapped] of Object.entries(state.chats)) if (mapped === sessionId) return chatId;
+    return null;
+  };
+  const startSession = async (chatId, prompt) => {
+    try {
+      const started = await host2.sessions.start({
+        prompt,
+        projectId: CHATS_PROJECT_ID,
+        ...config.agent ? { agent: config.agent } : {}
+      });
+      state.chats[chatId] = started.sessionId;
+      await persist();
+    } catch (error) {
+      await send(chatId, `N\xE3o consegui iniciar a conversa: ${short(error instanceof Error ? error.message : String(error), 300)}`);
+    }
+  };
+  const sendToSession = async (chatId, sessionId, prompt) => {
+    try {
+      await host2.sessions.send(sessionId, prompt);
+    } catch (error) {
+      const code = error?.code;
+      if (code === "NOT_FOUND" || code === "NO_SESSION") {
+        delete state.chats[chatId];
+        await persist();
+        await startSession(chatId, prompt);
+        return;
+      }
+      await send(chatId, `N\xE3o consegui enviar a mensagem: ${short(error instanceof Error ? error.message : String(error), 300)}`);
+    }
+  };
+  const answerPendingText = async (chatId, pending, text) => {
+    let value = text;
+    if (pending.type === "number" || pending.type === "integer") {
+      value = Number(text);
+      if (!Number.isFinite(value) || pending.type === "integer" && !Number.isInteger(value)) {
+        await send(chatId, pending.type === "integer" ? "Preciso de um n\xFAmero inteiro." : "Preciso de um n\xFAmero.");
+        return;
+      }
+    }
+    try {
+      await host2.sessions.answerForm(pending.sessionId, pending.formId, { [pending.key]: value });
+      pendingText.delete(chatId);
+      await send(chatId, "\u2705 Resposta enviada.");
+    } catch (error) {
+      pendingText.delete(chatId);
+      if (error?.code === "NOT_FOUND" || error?.code === "NO_SESSION") {
+        await sendToSession(chatId, pending.sessionId, text);
+        return;
+      }
+      await send(chatId, `N\xE3o consegui enviar a resposta: ${short(error instanceof Error ? error.message : String(error), 300)}`);
+    }
+  };
+  const handleCommand = async (chatId, command) => {
+    if (command === "/new") {
+      delete state.chats[chatId];
+      clearPendingForChat(chatId);
+      await persist();
+      await send(chatId, "\u{1F195} Nova conversa. Envia a pr\xF3xima mensagem para come\xE7ar.");
+      return;
+    }
+    if (command === "/stop") {
+      const sessionId = state.chats[chatId];
+      if (!sessionId) {
+        await send(chatId, "N\xE3o h\xE1 conversa ativa. Usa /new para come\xE7ar uma.");
+        return;
+      }
+      try {
+        const result = await host2.sessions.stop(sessionId);
+        clearPendingForChat(chatId);
+        await send(chatId, result?.stopped ? "\u23F9\uFE0F Turno parado." : "N\xE3o h\xE1 nada a correr nessa conversa.");
+      } catch (error) {
+        await send(chatId, `N\xE3o consegui parar o turno: ${short(error instanceof Error ? error.message : String(error), 300)}`);
+      }
+      return;
+    }
+    if (command === "/status") {
+      const sessionId = state.chats[chatId];
+      if (!sessionId) {
+        await send(chatId, "Sem conversa ativa. Usa /new para come\xE7ar uma.");
+        return;
+      }
+      try {
+        const result = await host2.sessions.status(sessionId);
+        await send(chatId, `Agente: ${config.agent ?? "padr\xE3o"}
+Estado: ${result?.status ?? "desconhecido"}
+Sess\xE3o: ${sessionId}`);
+      } catch (error) {
+        await send(chatId, `N\xE3o consegui ler o estado: ${short(error instanceof Error ? error.message : String(error), 300)}`);
+      }
+      return;
+    }
+    if (command === "/help" || command === "/start") {
+      await send(chatId, HELP_TEXT);
+      return;
+    }
+    await send(chatId, `Comando desconhecido. Usa /help para ver os comandos.`);
+  };
+  const handleMessage = async (message) => {
+    if (message?.chat?.type !== "private") return;
+    if (typeof message.text !== "string") return;
+    if (!isAllowed(message.from?.id)) return;
+    const chatId = String(message.chat.id);
+    const text = message.text.trim();
+    if (!text) return;
+    if (text.startsWith("/")) {
+      const command = text.split(/\s+/, 1)[0].split("@")[0].toLowerCase();
+      await handleCommand(chatId, command);
+      return;
+    }
+    const pending = pendingText.get(chatId);
+    if (pending) {
+      await answerPendingText(chatId, pending, text);
+      return;
+    }
+    const sessionId = state.chats[chatId];
+    if (!sessionId) {
+      await startSession(chatId, text);
+      return;
+    }
+    await sendToSession(chatId, sessionId, text);
+  };
+  const handleCallback = async (callbackQuery) => {
+    if (callbackQuery?.message?.chat?.type !== "private") return;
+    if (!isAllowed(callbackQuery.from?.id)) return;
+    const chatId = String(callbackQuery.message.chat.id);
+    const messageId = callbackQuery.message.message_id;
+    const original = typeof callbackQuery.message.text === "string" ? callbackQuery.message.text : "";
+    const data = typeof callbackQuery.data === "string" ? callbackQuery.data : "";
+    if (data.startsWith("p:")) {
+      const [, id, action] = data.split(":");
+      const pending = pendingPermissions.get(id);
+      if (!pending || pending.chatId !== chatId || action !== "allow" && action !== "deny") {
+        await answerCallback(callbackQuery.id, "Esta permiss\xE3o j\xE1 expirou.");
+        return;
+      }
+      try {
+        await host2.sessions.answerPermission(pending.sessionId, pending.requestId, { decision: action });
+        pendingPermissions.delete(id);
+        await answerCallback(callbackQuery.id, action === "allow" ? "Permitido" : "Negado");
+        await editMessage(chatId, messageId, `${original}
+
+${action === "allow" ? "\u2705 Permitido" : "\u274C Negado"}`, { inline_keyboard: [] });
+      } catch (error) {
+        pendingPermissions.delete(id);
+        await answerCallback(callbackQuery.id, "N\xE3o consegui responder.");
+        await send(chatId, `N\xE3o consegui responder \xE0 permiss\xE3o: ${short(error instanceof Error ? error.message : String(error), 300)}`);
+      }
+      return;
+    }
+    if (data.startsWith("q:")) {
+      const [, id, index] = data.split(":");
+      const pending = pendingChoices.get(id);
+      const option = pending?.options[Number(index)];
+      if (!pending || pending.chatId !== chatId || !option) {
+        await answerCallback(callbackQuery.id, "Esta pergunta j\xE1 expirou.");
+        return;
+      }
+      try {
+        await host2.sessions.answerForm(pending.sessionId, pending.formId, { [pending.key]: option.value });
+        pendingChoices.delete(id);
+        await answerCallback(callbackQuery.id, "Respondido");
+        await editMessage(chatId, messageId, `${original}
+
+\u2705 ${option.label}`, { inline_keyboard: [] });
+      } catch (error) {
+        pendingChoices.delete(id);
+        await answerCallback(callbackQuery.id, "N\xE3o consegui responder.");
+        await send(chatId, `N\xE3o consegui enviar a resposta: ${short(error instanceof Error ? error.message : String(error), 300)}`);
+      }
+      return;
+    }
+    await answerCallback(callbackQuery.id);
+  };
+  const handleUpdate = async (update) => {
+    if (!update || typeof update !== "object") return;
+    if (update.callback_query) {
+      await handleCallback(update.callback_query);
+      return;
+    }
+    if (update.message) await handleMessage(update.message);
+  };
+  const handlePermissionAsked = async (chatId, event, content, sessionId) => {
+    const requestId = event.permission?.requestId;
+    if (!requestId || content?.type !== "permission-asked") return;
+    const id = String(++pendingSequence);
+    pendingPermissions.set(id, { chatId, sessionId, requestId });
+    const resources = Array.isArray(content.resources) ? content.resources.slice(0, 10).join(", ") : "";
+    const lines = [
+      "\u{1F510} O agente pede permiss\xE3o",
+      `A\xE7\xE3o: ${content.action}`,
+      ...resources ? [`Recursos: ${resources}`] : [],
+      ...content.message ? ["", content.message] : []
+    ];
+    await send(chatId, lines.join("\n"), {
+      inline_keyboard: [[
+        { text: "\u2705 Permitir", callback_data: `p:${id}:allow` },
+        { text: "\u274C Negar", callback_data: `p:${id}:deny` }
+      ]]
+    });
+  };
+  const handleQuestionAsked = async (chatId, content, sessionId) => {
+    if (content?.type !== "question-asked") return;
+    const ask = content.ask;
+    if (!ask) return;
+    if (ask.kind === "page") {
+      await send(chatId, `\u2753 ${ask.title ?? "O agente tem uma pergunta"}
+
+Abre o OpenChamber para responder.`);
+      return;
+    }
+    const fields = Array.isArray(ask.fields) ? ask.fields : [];
+    if (fields.length !== 1) {
+      await send(chatId, `\u2753 ${ask.title ?? "Pergunta"}
+
+Este formul\xE1rio tem ${fields.length} campos \u2014 responde no OpenChamber.`);
+      return;
+    }
+    const field = fields[0];
+    const heading = [`\u2753 ${ask.title ?? "Pergunta"}`, "", field.title, ...field.description ? [field.description] : []].join("\n");
+    if (Array.isArray(field.options) && field.options.length > 0) {
+      const id = String(++pendingSequence);
+      pendingChoices.set(id, {
+        chatId,
+        sessionId,
+        formId: ask.id,
+        key: field.key,
+        options: field.options.map((option) => ({ label: String(option.label), value: option.value }))
+      });
+      const keyboard = field.options.map((option, index) => [{
+        text: short(String(option.label), 64),
+        callback_data: `q:${id}:${index}`
+      }]);
+      await send(chatId, heading, { inline_keyboard: keyboard });
+      return;
+    }
+    if (field.type === "boolean") {
+      const id = String(++pendingSequence);
+      pendingChoices.set(id, {
+        chatId,
+        sessionId,
+        formId: ask.id,
+        key: field.key,
+        options: [{ label: "Sim", value: true }, { label: "N\xE3o", value: false }]
+      });
+      await send(chatId, heading, {
+        inline_keyboard: [[
+          { text: "Sim", callback_data: `q:${id}:0` },
+          { text: "N\xE3o", callback_data: `q:${id}:1` }
+        ]]
+      });
+      return;
+    }
+    if (field.type === "string" || field.type === "number" || field.type === "integer") {
+      pendingText.set(chatId, { sessionId, formId: ask.id, key: field.key, type: field.type });
+      await send(chatId, `${heading}
+
+Responde a esta mensagem com o valor.`);
+      return;
+    }
+    await send(chatId, `${heading}
+
+Este tipo de pergunta s\xF3 pode ser respondido no OpenChamber.`);
+  };
+  const handleSessionEvent = async (request) => {
+    const event = request?.event;
+    if (!event?.session?.id || event.session.parentId) return { ok: true };
+    const chatId = chatForSession(event.session.id);
+    if (!chatId) return { ok: true };
+    const content = request.content;
+    try {
+      if (event.type === "turn-finished") {
+        clearPendingForChat(chatId);
+        const reply = content?.type === "turn-finished" ? content.reply : "";
+        const text = typeof reply === "string" && reply.length > 0 ? reply : "(O agente terminou sem resposta.)";
+        for (const chunk of splitMessage(text)) await send(chatId, chunk);
+      } else if (event.type === "turn-failed") {
+        clearPendingForChat(chatId);
+        const details = content?.type === "turn-failed" ? content.error : null;
+        const reason = details?.message || details?.type || "erro desconhecido";
+        await send(chatId, `\u274C O turno falhou: ${short(reason, 1e3)}`);
+      } else if (event.type === "permission-asked") {
+        await handlePermissionAsked(chatId, event, content, event.session.id);
+      } else if (event.type === "question-asked") {
+        await handleQuestionAsked(chatId, content, event.session.id);
+      }
+    } catch (error) {
+      logger.error(`[telegram] falha ao tratar evento ${event.type}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return { ok: true };
+  };
+  return {
+    init,
+    applySettings,
+    getState,
+    getConfig,
+    setOffset,
+    handleUpdate,
+    handleSessionEvent
+  };
+}
+
+// service/src/poller.js
+var abortableSleep = (ms, signal) => new Promise((resolve) => {
+  if (signal.aborted) {
+    resolve();
+    return;
+  }
+  const timer = setTimeout(() => {
+    signal.removeEventListener("abort", onAbort);
+    resolve();
+  }, ms);
+  const onAbort = () => {
+    clearTimeout(timer);
+    resolve();
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+});
+async function runPoller({
+  telegram: telegram2,
+  bridge: bridge2,
+  signal,
+  logger = console,
+  onUnauthorized,
+  pollTimeout = 25,
+  idleDelayMs = 100,
+  baseBackoffMs = 500,
+  maxBackoffMs = 15e3,
+  sleep = abortableSleep
+}) {
+  let backoff = baseBackoffMs;
+  const handleFailure = async (error, label) => {
+    if (signal.aborted || error?.name === "AbortError") return "stop";
+    if (error?.code === 401) {
+      try {
+        onUnauthorized?.();
+      } catch (callbackError) {
+        logger.error(`[telegram] ${callbackError instanceof Error ? callbackError.message : String(callbackError)}`);
+      }
+      return "stop";
+    }
+    const description = error?.description ?? error?.message ?? "erro desconhecido";
+    logger.warn(`[telegram] ${label}: ${description}`);
+    const delay = error?.retryAfter ? error.retryAfter * 1e3 : backoff;
+    backoff = Math.min(backoff * 2, maxBackoffMs);
+    await sleep(delay, signal);
+    return "continue";
+  };
+  while (!signal.aborted) {
+    try {
+      await telegram2.getMe(signal);
+      break;
+    } catch (error) {
+      if (await handleFailure(error, "getMe falhou") === "stop") return;
+    }
+  }
+  while (!signal.aborted) {
+    let updates;
+    try {
+      updates = await telegram2.getUpdates({ offset: bridge2.getState().offset, timeout: pollTimeout, signal });
+      backoff = baseBackoffMs;
+    } catch (error) {
+      if (await handleFailure(error, "polling falhou") === "stop") return;
+      continue;
+    }
+    if (!Array.isArray(updates) || updates.length === 0) {
+      await sleep(idleDelayMs, signal);
+      continue;
+    }
+    for (const update of updates) {
+      if (signal.aborted) return;
+      await bridge2.handleUpdate(update);
+      if (Number.isFinite(update?.update_id)) {
+        await bridge2.setOffset(update.update_id + 1);
+      }
+    }
+  }
+}
+
+// service/src/server.js
+import http from "node:http";
+var BODY_MAX = 1e6;
+var json = (res, status, body) => {
+  if (res.writableEnded) return;
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+  res.end(JSON.stringify(body));
+};
+var readBody = (req) => new Promise((resolve, reject) => {
+  const chunks = [];
+  let size = 0;
+  req.on("data", (chunk) => {
+    size += chunk.length;
+    if (size > BODY_MAX) {
+      reject(Object.assign(new Error("body too large"), { tooLarge: true }));
+      req.destroy();
+      return;
+    }
+    chunks.push(chunk);
+  });
+  req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+  req.on("error", reject);
+});
+function createServiceServer({ bridge: bridge2, token, parseSessionEvent, logger = console }) {
+  return http.createServer(async (req, res) => {
+    if (req.headers.authorization !== `Bearer ${token}`) {
+      json(res, 401, { error: "unauthorized" });
+      return;
+    }
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (url.pathname === "/health") {
+      json(res, 200, { ok: true });
+      return;
+    }
+    if (url.pathname === "/session-events" && req.method === "POST") {
+      let body;
+      try {
+        body = await readBody(req);
+      } catch (error) {
+        json(res, error?.tooLarge ? 413 : 500, { ok: false, error: "could not read the request" });
+        return;
+      }
+      const request = parseSessionEvent(body);
+      if (!request) {
+        json(res, 400, { ok: false, error: "not a session event this service understands" });
+        return;
+      }
+      try {
+        const result = await bridge2.handleSessionEvent(request);
+        json(res, 200, result ?? { ok: true });
+      } catch (error) {
+        logger.error(`[telegram] falha ao tratar evento: ${error instanceof Error ? error.message : String(error)}`);
+        json(res, 200, { ok: false, error: "could not handle the session event" });
+      }
+      return;
+    }
+    json(res, 404, { error: "not-found" });
+  });
+}
+
+// service/src/telegram.js
+var TelegramError = class extends Error {
+  constructor(message, { code = 0, description = message, retryAfter = null } = {}) {
+    super(message);
+    this.name = "TelegramError";
+    this.code = code;
+    this.description = description;
+    this.retryAfter = retryAfter;
+  }
+};
+function createTelegram({ token, baseUrl = "https://api.telegram.org", fetchImpl = fetch }) {
+  const root = baseUrl.replace(/\/+$/, "");
+  const call = async (method, params, signal) => {
+    let response;
+    try {
+      response = await fetchImpl(`${root}/bot${token}/${method}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(params),
+        ...signal ? { signal } : {}
+      });
+    } catch (error) {
+      if (error?.name === "AbortError") throw error;
+      throw new TelegramError("Falha de rede ao contactar a Telegram Bot API.", { code: 0, description: "network" });
+    }
+    const body = await response.json().catch(() => null);
+    if (!response.ok || body?.ok !== true) {
+      const code = Number(body?.error_code ?? response.status) || 0;
+      const description = typeof body?.description === "string" ? body.description : `Telegram respondeu HTTP ${response.status}.`;
+      throw new TelegramError(`Telegram API (${method}): ${description}`, {
+        code,
+        description,
+        retryAfter: Number(body?.parameters?.retry_after) || null
+      });
+    }
+    return body.result;
+  };
+  return {
+    getMe: (signal) => call("getMe", {}, signal),
+    getUpdates: ({ offset, timeout, signal }) => call("getUpdates", {
+      offset,
+      timeout,
+      allowed_updates: ["message", "callback_query"]
+    }, signal),
+    sendMessage: (chatId, text, replyMarkup) => call("sendMessage", {
+      chat_id: chatId,
+      text,
+      ...replyMarkup ? { reply_markup: replyMarkup } : {}
+    }),
+    answerCallbackQuery: (callbackQueryId, text) => call("answerCallbackQuery", {
+      callback_query_id: callbackQueryId,
+      ...text ? { text } : {}
+    }),
+    editMessageText: (chatId, messageId, text, replyMarkup) => call("editMessageText", {
+      chat_id: chatId,
+      message_id: messageId,
+      text,
+      ...replyMarkup ? { reply_markup: replyMarkup } : {}
+    })
+  };
+}
+
+// service/src/main.js
+var port = Number(process.env.OPENCHAMBER_SERVICE_PORT);
+var serviceToken = process.env.OPENCHAMBER_SERVICE_TOKEN ?? "";
+if (!port || !serviceToken) {
+  console.error("[telegram] OPENCHAMBER_SERVICE_PORT and OPENCHAMBER_SERVICE_TOKEN are required");
+  process.exit(1);
+}
+var dataDir = process.env[OPENCHAMBER_SERVICE_DATA_DIR] || path2.join(os.tmpdir(), "openchamber-telegram");
+var telegramApiBase = process.env.TELEGRAM_API_BASE || "https://api.telegram.org";
+var refreshMs = 5e3;
+var host = createServiceHost({ env: process.env });
+var store = createStateStore(path2.join(dataDir, "state.json"));
+var currentTelegram = null;
+var telegram = {
+  sendMessage: (...args) => {
+    if (!currentTelegram) throw new Error("Telegram token is not configured.");
+    return currentTelegram.sendMessage(...args);
+  },
+  answerCallbackQuery: (...args) => {
+    if (!currentTelegram) throw new Error("Telegram token is not configured.");
+    return currentTelegram.answerCallbackQuery(...args);
+  },
+  editMessageText: (...args) => {
+    if (!currentTelegram) throw new Error("Telegram token is not configured.");
+    return currentTelegram.editMessageText(...args);
+  }
+};
+var bridge = createBridge({ host, telegram, store, logger: console });
+var stopping = false;
+var configuredToken = null;
+var invalidToken = null;
+var configurationNote = null;
+var pollerController = null;
+var pollerTask = null;
+var setNote = async (message) => {
+  if (configurationNote === message) return;
+  configurationNote = message;
+  try {
+    await host.needsConfiguration(message);
+  } catch (error) {
+    console.error(`[telegram] n\xE3o consegui actualizar a nota de configura\xE7\xE3o: ${error instanceof Error ? error.message : String(error)}`);
+  }
+};
+var stopPoller = () => {
+  if (pollerController) {
+    pollerController.abort();
+    pollerController = null;
+  }
+  pollerTask = null;
+};
+var startPoller = (token) => {
+  stopPoller();
+  const controller = new AbortController();
+  pollerController = controller;
+  const instance = currentTelegram;
+  pollerTask = runPoller({
+    telegram: instance,
+    bridge,
+    signal: controller.signal,
+    logger: console,
+    onUnauthorized: () => {
+      invalidToken = token;
+      void setNote("Token do Telegram inv\xE1lido. Corrige o campo Token nas op\xE7\xF5es da extens\xE3o.");
+    }
+  }).catch((error) => {
+    console.error(`[telegram] polling terminou: ${error instanceof Error ? error.message : String(error)}`);
+  }).finally(() => {
+    if (pollerController === controller) {
+      pollerController = null;
+      pollerTask = null;
+    }
+  });
+};
+var refreshSettings = async () => {
+  let raw;
+  try {
+    raw = await host.readSettings();
+  } catch (error) {
+    console.error(`[telegram] n\xE3o consegui ler as op\xE7\xF5es: ${error instanceof Error ? error.message : String(error)}`);
+    return;
+  }
+  const parsed = bridge.applySettings(raw);
+  if (parsed.token !== configuredToken) {
+    stopPoller();
+    configuredToken = parsed.token;
+    invalidToken = null;
+    currentTelegram = null;
+    if (parsed.token) currentTelegram = createTelegram({ token: parsed.token, baseUrl: telegramApiBase });
+  }
+  if (parsed.problem) {
+    stopPoller();
+    await setNote(parsed.problem);
+    return;
+  }
+  if (invalidToken === parsed.token) return;
+  await setNote(null);
+  if (!pollerTask && currentTelegram) startPoller(parsed.token);
+};
+var server = null;
+var shutdown = async () => {
+  if (stopping) return;
+  stopping = true;
+  stopPoller();
+  if (server) {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(() => resolve()));
+  }
+  process.exit(0);
+};
+server = createServiceServer({
+  bridge,
+  token: serviceToken,
+  parseSessionEvent: readSessionEventRequest,
+  logger: console
+});
+try {
+  await bridge.init();
+  await refreshSettings();
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", resolve);
+  });
+} catch (error) {
+  console.error(`[telegram] n\xE3o consegui iniciar o servi\xE7o: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(1);
+}
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
+var refreshLoop = async () => {
+  while (!stopping) {
+    await new Promise((resolve) => setTimeout(resolve, refreshMs));
+    if (stopping) return;
+    await refreshSettings();
+  }
+};
+void refreshLoop();
