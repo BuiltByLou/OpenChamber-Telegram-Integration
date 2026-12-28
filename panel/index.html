@@ -18,8 +18,17 @@
       .tg-section-head h2 { margin: 0; font-size: 0.95rem; font-weight: 600; }
       .tg-card { background: var(--oc-elevated); border: 1px solid var(--oc-border); border-radius: calc(var(--oc-radius, 8px) + 2px); padding: 14px; }
       .tg-card-add { border-style: dashed; }
-      .tg-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+      .tg-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+      .tg-card-add .tg-card-head { margin-bottom: 12px; }
       .tg-card-head h3 { margin: 0; font-size: 0.95rem; font-weight: 600; overflow-wrap: anywhere; }
+      .tg-card-toggle { width: 100%; margin: 0; padding: 0; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+      .tg-card-toggle:focus-visible { outline: 2px solid var(--oc-focus); outline-offset: 4px; border-radius: 4px; }
+      .tg-card-title { flex: 1; min-width: 0; }
+      .tg-card-meta { display: inline-flex; align-items: center; gap: 10px; flex-shrink: 0; }
+      .tg-chevron { width: 7px; height: 7px; margin: 0 3px 2px 0; border-right: 1.5px solid var(--oc-muted); border-bottom: 1.5px solid var(--oc-muted); transform: rotate(-45deg); transition: transform 120ms ease; }
+      .tg-card-toggle[aria-expanded="true"] .tg-chevron { margin: 2px 0 0 3px; transform: rotate(45deg); }
+      .tg-card-body { margin-top: 12px; }
+      .tg-card-body[hidden] { display: none; }
       .tg-bot-card { margin-bottom: 10px; }
       .tg-bots { display: flex; flex-direction: column; }
       .tg-fields { display: flex; flex-direction: column; gap: 10px; }

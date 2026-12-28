@@ -1,6 +1,7 @@
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
 
+import { listAvailableAgents } from './agents.js';
 import {
   ConfigError,
   MAX_BOTS,
@@ -30,6 +31,7 @@ export function createBotManager({
   typingIntervalMs = 4000,
   telegramFactory,
   runPollerImpl = runPoller,
+  listAgents = listAvailableAgents,
   onNoteChange,
 }) {
   const configStore = createConfigStore(path.join(dataDir, 'config.json'));
@@ -239,6 +241,7 @@ export function createBotManager({
     removeBot,
     setTypingIndicator,
     handleSessionEvent,
+    getAvailableAgents: () => listAgents(),
     stopAll,
   };
 }

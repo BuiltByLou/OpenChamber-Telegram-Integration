@@ -1,6 +1,6 @@
 {
   "name": "openchamber-telegram",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "type": "module",
   "description": "OpenChamber extension that bridges Telegram private chats to OpenCode agents through OpenChamber Chats.",
@@ -20,6 +20,20 @@
     "name": "Telegram",
     "icon": "send-plane-2",
     "contributes": {
+      "settings": [
+        {
+          "title": "How to connect",
+          "fields": [
+            {
+              "id": "connection-guide",
+              "type": "boolean",
+              "label": "Open the Telegram panel on the right-hand rail",
+              "description": "1) Click the Telegram icon on the right-hand panel rail. 2) Choose Add bot. 3) Fill in Name, Bot token (from @BotFather), Allowed users (numeric Telegram user IDs) and Agent (picked from your OpenCode agents). 4) Choose Add bot and send a private message to your bot on Telegram. Each bot keeps its own agent, conversations and typing indicator.",
+              "default": true
+            }
+          ]
+        }
+      ],
       "panel": {
         "entry": "panel/index.html",
         "mobile": true

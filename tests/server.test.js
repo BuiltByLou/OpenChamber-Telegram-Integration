@@ -10,6 +10,7 @@ function fakeManager() {
   let config = { typingIndicator: true, bots: [{ id: 'bot_1', name: 'One', allowedUsers: '42', agent: 'dev', hasToken: true, status: 'running' }] };
   const manager = {
     getPublicConfig: () => config,
+    async getAvailableAgents() { calls.push({ method: 'getAvailableAgents' }); return { defaultAgent: 'dev', agents: [{ id: 'dev', name: 'Dev', description: '' }] }; },
     async handleSessionEvent(request) { calls.push({ method: 'event', request }); return { ok: true }; },
     async addBot(input) { calls.push({ method: 'addBot', input }); return config; },
     async updateBot(id, patch) {
@@ -90,6 +91,11 @@ test('the service server exposes config and bot management routes', async () => 
     const config = await fetch(`${base}/config`, { headers: auth });
     assert.equal(config.status, 200);
     assert.equal((await config.json()).bots.length, 1);
+
+    const agents = await fetch(`${base}/agents`, { headers: auth });
+    assert.equal(agents.status, 200);
+    assert.deepEqual(await agents.json(), { defaultAgent: 'dev', agents: [{ id: 'dev', name: 'Dev', description: '' }] });
+    assert.equal(calls.some((call) => call.method === 'getAvailableAgents'), true);
 
     const typing = await fetch(`${base}/config`, { method: 'PATCH', headers: auth, body: JSON.stringify({ typingIndicator: false }) });
     assert.equal(typing.status, 200);

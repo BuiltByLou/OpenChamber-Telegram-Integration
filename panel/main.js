@@ -2730,6 +2730,11 @@ ${GUEST_UI_LOOK_CSS}`;
 
   // node_modules/@openchamber/sdk/dist/ui/dom.js
   var STYLE_ID = "oc-sdk-ui-style";
+  var clearNode = (node) => {
+    while (node.firstChild) {
+      node.removeChild(node.firstChild);
+    }
+  };
   var ensureStyle = (css) => {
     const existing = document.getElementById(STYLE_ID);
     if (existing instanceof HTMLStyleElement) {
@@ -2768,6 +2773,18 @@ ${GUEST_UI_LOOK_CSS}`;
     } else if (node.getAttribute(name) !== value) {
       node.setAttribute(name, value);
     }
+  };
+  var onOutsideClick = (node, handler) => {
+    const listener = (event) => {
+      if (event.target instanceof Node && node.contains(event.target)) {
+        return;
+      }
+      handler();
+    };
+    document.addEventListener("pointerdown", listener, true);
+    return () => {
+      document.removeEventListener("pointerdown", listener, true);
+    };
   };
 
   // node_modules/@openchamber/sdk/dist/ui/button.js
@@ -2890,6 +2907,277 @@ ${GUEST_UI_LOOK_CSS}`;
     path.setAttribute("d", ICON_PATH[name]);
     node.append(path);
     return node;
+  };
+
+  // node_modules/@openchamber/sdk/dist/ui/navigation.js
+  var navigationKey = (event, axis = "vertical") => {
+    const [next, previous] = axis === "vertical" ? ["ArrowDown", "ArrowUp"] : ["ArrowRight", "ArrowLeft"];
+    if (event.key === next || event.ctrlKey && event.key.toLowerCase() === "n")
+      return "next";
+    if (event.key === previous || event.ctrlKey && event.key.toLowerCase() === "p")
+      return "previous";
+    if (event.key === "Home")
+      return "first";
+    if (event.key === "End")
+      return "last";
+    return null;
+  };
+  var moveListSelection = (items, currentId, key) => {
+    const enabled = items.filter((item) => !item.disabled);
+    if (enabled.length === 0) {
+      return null;
+    }
+    const first = enabled[0];
+    const last = enabled[enabled.length - 1];
+    if (key === "first" || !first || !last) {
+      return first?.id ?? null;
+    }
+    if (key === "last") {
+      return last.id;
+    }
+    const index = enabled.findIndex((item) => item.id === currentId);
+    if (index === -1) {
+      return key === "next" ? first.id : last.id;
+    }
+    const target = enabled[Math.min(enabled.length - 1, Math.max(0, index + (key === "next" ? 1 : -1)))];
+    return target?.id ?? null;
+  };
+
+  // node_modules/@openchamber/sdk/dist/ui/option.js
+  var optionId = (uid, id) => `${uid}-${id ?? ""}`;
+  var createOption = (uid, role, spec, on) => {
+    const node = button("oc-sdk-option");
+    node.id = optionId(uid, spec.id);
+    node.setAttribute("role", role);
+    node.tabIndex = -1;
+    node.disabled = Boolean(spec.disabled);
+    if (role === "option") {
+      node.setAttribute("aria-selected", spec.selected ? "true" : "false");
+    }
+    node.dataset.destructive = spec.destructive ? "true" : "false";
+    const label = el("span", "oc-sdk-option-label");
+    label.textContent = spec.label;
+    node.append(label);
+    if (spec.hint) {
+      const hint = el("span", "oc-sdk-option-hint");
+      hint.textContent = spec.hint;
+      node.append(hint);
+    }
+    if (role === "option") {
+      node.dataset.mark = "check";
+      const check = el("span", "oc-sdk-option-check");
+      check.append(icon("check", 14));
+      node.append(check);
+    }
+    node.addEventListener("pointerenter", on.hover);
+    node.addEventListener("click", on.pick);
+    return node;
+  };
+  var highlightOption = (container, focusOwner, uid, id) => {
+    const target = optionId(uid, id);
+    for (const child of Array.from(container.children)) {
+      if (child instanceof HTMLElement && child.classList.contains("oc-sdk-option")) {
+        child.dataset.active = child.id === target ? "true" : "false";
+      }
+    }
+    setAttr(focusOwner, "aria-activedescendant", id ? target : null);
+    container.querySelector('[data-active="true"]')?.scrollIntoView({ block: "nearest" });
+  };
+
+  // node_modules/@openchamber/sdk/dist/ui/popup.js
+  var placePopup = (popup, trigger) => {
+    const rect = trigger.getBoundingClientRect();
+    popup.style.minWidth = `${Math.round(rect.width)}px`;
+    popup.style.left = `${Math.round(rect.left)}px`;
+    popup.style.top = `${Math.round(rect.bottom + 4)}px`;
+    const height = popup.offsetHeight;
+    const roomBelow = window.innerHeight - rect.bottom - 8;
+    if (height > roomBelow && rect.top - 8 > roomBelow) {
+      popup.style.top = `${Math.max(8, Math.round(rect.top - 4 - height))}px`;
+    }
+    const overflow = rect.left + popup.offsetWidth - window.innerWidth + 8;
+    if (overflow > 0) {
+      popup.style.left = `${Math.max(8, Math.round(rect.left - overflow))}px`;
+    }
+  };
+  var openPopup = (host2, trigger, popup, close) => {
+    host2.append(popup);
+    placePopup(popup, trigger);
+    const stopOutside = onOutsideClick(host2, close);
+    const onResize = () => {
+      close();
+    };
+    const onScroll = (event) => {
+      if (event.target instanceof Node && popup.contains(event.target)) {
+        return;
+      }
+      close();
+    };
+    window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      stopOutside();
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll, true);
+      popup.remove();
+    };
+  };
+
+  // node_modules/@openchamber/sdk/dist/ui/select.js
+  var filterSelectOptions = (options, query) => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) {
+      return [...options];
+    }
+    return options.filter((option) => option.label.toLowerCase().includes(needle) || option.id.toLowerCase().includes(needle));
+  };
+  var selectCount = 0;
+  var mountSelect = (root2, initial) => {
+    ensureStyle(UI_CSS);
+    let props = initial;
+    const uid = `oc-sdk-select-${selectCount += 1}`;
+    const wrap = el("div", "oc-sdk oc-sdk-select");
+    const caption = el("span", "oc-sdk-field-label");
+    caption.id = `${uid}-label`;
+    const trigger = button("oc-sdk-trigger");
+    trigger.setAttribute("aria-haspopup", "listbox");
+    trigger.setAttribute("aria-labelledby", caption.id);
+    const value = el("span", "oc-sdk-trigger-value");
+    trigger.append(value, icon("chevron", 14, "oc-sdk-trigger-chevron"));
+    wrap.append(caption, trigger);
+    root2.append(wrap);
+    let query = "";
+    let activeId = null;
+    let closePopup = null;
+    const popup = el("div", "oc-sdk oc-sdk-popup");
+    const searchSlot = el("div", "oc-sdk-popup-search");
+    const search = el("input", "oc-sdk-input");
+    search.type = "text";
+    search.autocomplete = "off";
+    searchSlot.append(search);
+    const listbox = el("div");
+    listbox.setAttribute("role", "listbox");
+    listbox.tabIndex = -1;
+    popup.append(listbox);
+    const visible = () => filterSelectOptions(props.options, props.searchable ? query : "");
+    const focusOwner = () => props.searchable ? search : listbox;
+    const setActive = (id) => {
+      activeId = id;
+      highlightOption(listbox, focusOwner(), uid, id);
+    };
+    const paintOptions = () => {
+      clearNode(listbox);
+      const options = visible();
+      if (options.length === 0) {
+        const empty = el("div", "oc-sdk-popup-empty");
+        empty.textContent = "No matches";
+        listbox.append(empty);
+      }
+      for (const option of options) {
+        listbox.append(createOption(uid, "option", { ...option, selected: option.id === props.value }, {
+          hover: () => setActive(option.id),
+          pick: () => pick(option.id)
+        }));
+      }
+      setActive(options.some((option) => option.id === activeId) ? activeId : options[0]?.id ?? null);
+    };
+    const close = () => {
+      const dispose = closePopup;
+      closePopup = null;
+      dispose?.();
+      query = "";
+      search.value = "";
+      trigger.setAttribute("aria-expanded", "false");
+    };
+    const open = () => {
+      if (closePopup || props.disabled) {
+        return;
+      }
+      activeId = props.value;
+      search.placeholder = props.searchPlaceholder ?? "Search";
+      if (props.searchable)
+        popup.prepend(searchSlot);
+      else
+        searchSlot.remove();
+      paintOptions();
+      closePopup = openPopup(wrap, trigger, popup, close);
+      trigger.setAttribute("aria-expanded", "true");
+      focusOwner().focus();
+    };
+    const pick = (id) => {
+      close();
+      trigger.focus();
+      if (id !== props.value)
+        props.onChange(id);
+    };
+    const onTriggerClick = () => {
+      if (closePopup)
+        close();
+      else
+        open();
+    };
+    const onTriggerKey = (event) => {
+      if (!closePopup && navigationKey(event)) {
+        event.preventDefault();
+        open();
+      }
+    };
+    const onPopupKey = (event) => {
+      const step = navigationKey(event);
+      if (step) {
+        event.preventDefault();
+        setActive(moveListSelection(visible(), activeId, step));
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        if (activeId)
+          pick(activeId);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        close();
+        trigger.focus();
+      } else if (props.searchable && event.target !== search && event.key.length === 1 && !event.ctrlKey && !event.metaKey) {
+        search.focus();
+      }
+    };
+    const onSearchInput = () => {
+      query = search.value;
+      paintOptions();
+    };
+    const onFocusOut = (event) => {
+      if (closePopup && !(event.relatedTarget instanceof Node && wrap.contains(event.relatedTarget)))
+        close();
+    };
+    const paint = () => {
+      setText(caption, props.label);
+      caption.hidden = !props.label;
+      const current = props.options.find((option) => option.id === props.value);
+      setText(value, current?.label ?? props.placeholder ?? "Select");
+      value.dataset.empty = current ? "false" : "true";
+      trigger.disabled = Boolean(props.disabled);
+      if (closePopup)
+        paintOptions();
+    };
+    trigger.addEventListener("click", onTriggerClick);
+    trigger.addEventListener("keydown", onTriggerKey);
+    popup.addEventListener("keydown", onPopupKey);
+    search.addEventListener("input", onSearchInput);
+    wrap.addEventListener("focusout", onFocusOut);
+    paint();
+    return {
+      update: (next) => {
+        props = { ...props, ...next };
+        paint();
+      },
+      dispose: () => {
+        close();
+        trigger.removeEventListener("click", onTriggerClick);
+        trigger.removeEventListener("keydown", onTriggerKey);
+        popup.removeEventListener("keydown", onPopupKey);
+        search.removeEventListener("input", onSearchInput);
+        wrap.removeEventListener("focusout", onFocusOut);
+        wrap.remove();
+      }
+    };
   };
 
   // node_modules/@openchamber/sdk/dist/ui/checkbox.js
@@ -3064,9 +3352,34 @@ ${GUEST_UI_LOOK_CSS}`;
   };
   var emptyDraft = () => ({ name: "", token: "", allowedUsers: "", agent: "" });
   var draftFromBot = (bot) => ({ name: bot.name, token: "", allowedUsers: bot.allowedUsers, agent: bot.agent ?? "" });
+  var normalizeAgents = (value) => ({
+    defaultAgent: typeof value?.defaultAgent === "string" ? value.defaultAgent : null,
+    agents: Array.isArray(value?.agents) ? value.agents.filter((agent) => agent && typeof agent.id === "string") : []
+  });
+  var agentOptions = (current = "") => {
+    const available = agents.agents ?? [];
+    const options = [{
+      id: "",
+      label: agents.defaultAgent ? `Default agent (${agents.defaultAgent})` : "Default agent",
+      hint: "Use the OpenCode default agent"
+    }];
+    for (const agent of available) {
+      options.push({
+        id: agent.id,
+        label: agent.name || agent.id,
+        ...agent.description ? { hint: agent.description } : {}
+      });
+    }
+    if (current && !available.some((agent) => agent.id === current)) {
+      options.push({ id: current, label: `${current} (current)`, hint: "Not found in the current OpenCode configuration" });
+    }
+    return options;
+  };
   var mounted = false;
   var config = null;
   var drafts = /* @__PURE__ */ new Map();
+  var expandedBots = /* @__PURE__ */ new Set();
+  var agents = { defaultAgent: null, agents: [] };
   var adding = false;
   var addDraft = emptyDraft();
   var loading = true;
@@ -3165,10 +3478,7 @@ ${GUEST_UI_LOOK_CSS}`;
       size: "sm",
       disabled: true,
       onClick: () => {
-        adding = true;
-        addDraft = emptyDraft();
-        renderAddForm();
-        updateAddButton();
+        void openAddForm();
       }
     });
     sectionHead.append(botsHeading, addRoot);
@@ -3186,6 +3496,16 @@ ${GUEST_UI_LOOK_CSS}`;
   var updateAddButton = () => {
     addButton.update({ disabled: loading || !config || adding });
   };
+  var openAddForm = async () => {
+    try {
+      agents = normalizeAgents(await api("GET", "/agents"));
+    } catch {
+    }
+    adding = true;
+    addDraft = emptyDraft();
+    renderAddForm();
+    updateAddButton();
+  };
   var renderAddForm = () => {
     if (!els) return;
     els.addFormRoot.replaceChildren();
@@ -3201,6 +3521,15 @@ ${GUEST_UI_LOOK_CSS}`;
     const fields = document.createElement("div");
     fields.className = "tg-fields";
     card.append(fields);
+    const agentSelect = mountSelect(fields, {
+      label: "Agent",
+      value: addDraft.agent || "",
+      options: agentOptions(addDraft.agent),
+      onChange: (value) => {
+        addDraft.agent = value;
+        agentSelect.update({ value });
+      }
+    });
     const handles = {
       name: mountTextField(fields, {
         label: "Name",
@@ -3230,15 +3559,7 @@ ${GUEST_UI_LOOK_CSS}`;
           addDraft.allowedUsers = value;
         }
       }),
-      agent: mountTextField(fields, {
-        label: "Agent",
-        value: addDraft.agent,
-        placeholder: "dev",
-        helper: "OpenCode agent ID. Leave empty to use the default agent.",
-        onChange: (value) => {
-          addDraft.agent = value;
-        }
-      })
+      agent: agentSelect
     };
     const actions = document.createElement("div");
     actions.className = "tg-actions";
@@ -3274,7 +3595,10 @@ ${GUEST_UI_LOOK_CSS}`;
     clearNotice();
     createButton.update({ loading: true, disabled: true });
     try {
+      const existingIds = new Set((config?.bots ?? []).map((bot) => bot.id));
       const next = await api("POST", "/bots", addDraft);
+      const created = next.bots.find((bot) => !existingIds.has(bot.id));
+      if (created) expandedBots.add(created.id);
       adding = false;
       addDraft = emptyDraft();
       applyConfig(next);
@@ -3290,19 +3614,39 @@ ${GUEST_UI_LOOK_CSS}`;
     const card = document.createElement("section");
     card.className = "tg-card tg-bot-card";
     card.dataset.botId = bot.id;
-    const head = document.createElement("div");
-    head.className = "tg-card-head";
+    const head = document.createElement("button");
+    head.type = "button";
+    head.className = "tg-card-head tg-card-toggle";
+    head.setAttribute("aria-expanded", String(expandedBots.has(bot.id)));
     const heading = document.createElement("h3");
     heading.textContent = bot.name || draft.name || "Bot";
+    const titleWrap = document.createElement("span");
+    titleWrap.className = "tg-card-title";
+    titleWrap.append(heading);
     const status = STATUS[bot.status] ?? { label: bot.status || "Unknown", tone: "neutral" };
     const statusRoot = document.createElement("span");
     const badge = mountBadge(statusRoot, { label: status.label, tone: status.tone });
     badgeHandles.set(bot.id, badge);
-    head.append(heading, statusRoot);
+    const chevron = document.createElement("span");
+    chevron.className = "tg-chevron";
+    chevron.setAttribute("aria-hidden", "true");
+    const meta = document.createElement("span");
+    meta.className = "tg-card-meta";
+    meta.append(statusRoot, chevron);
+    head.append(titleWrap, meta);
     card.append(head);
+    const body = document.createElement("div");
+    body.className = "tg-card-body";
+    body.hidden = !expandedBots.has(bot.id);
+    const setExpanded = (value) => {
+      if (value) expandedBots.add(bot.id);
+      else expandedBots.delete(bot.id);
+      head.setAttribute("aria-expanded", String(value));
+      body.hidden = !value;
+    };
+    head.addEventListener("click", () => setExpanded(!expandedBots.has(bot.id)));
     const fields = document.createElement("div");
     fields.className = "tg-fields";
-    card.append(fields);
     const handles = {
       name: mountTextField(fields, {
         label: "Name",
@@ -3310,6 +3654,7 @@ ${GUEST_UI_LOOK_CSS}`;
         helper: "A label to tell your bots apart.",
         onChange: (value) => {
           draft.name = value;
+          heading.textContent = value.trim() || "Bot";
         }
       }),
       token: mountTextField(fields, {
@@ -3331,13 +3676,13 @@ ${GUEST_UI_LOOK_CSS}`;
           draft.allowedUsers = value;
         }
       }),
-      agent: mountTextField(fields, {
+      agent: mountSelect(fields, {
         label: "Agent",
-        value: draft.agent,
-        placeholder: "dev",
-        helper: "OpenCode agent ID. Leave empty to use the default agent.",
+        value: draft.agent || "",
+        options: agentOptions(draft.agent),
         onChange: (value) => {
           draft.agent = value;
+          handles.agent.update({ value });
         }
       })
     };
@@ -3348,7 +3693,8 @@ ${GUEST_UI_LOOK_CSS}`;
     const cancelRoot = document.createElement("span");
     cancelRoot.hidden = true;
     actions.append(saveRoot, removeRoot, cancelRoot);
-    card.append(actions);
+    body.append(fields, actions);
+    card.append(body);
     let confirming = false;
     let confirmTimer = null;
     const setConfirming = (value) => {
@@ -3421,6 +3767,7 @@ ${GUEST_UI_LOOK_CSS}`;
     removeButton.update({ loading: true, disabled: true });
     try {
       const next = await api("DELETE", `/bots/${encodeURIComponent(bot.id)}`);
+      expandedBots.delete(bot.id);
       applyConfig(next);
       showNotice("success", `Removed "${bot.name}"`, "Its Telegram polling stopped and its saved chat mapping was deleted.");
     } catch (error) {
@@ -3509,7 +3856,13 @@ ${GUEST_UI_LOOK_CSS}`;
     renderAll();
     try {
       const next = await api("GET", "/config");
+      try {
+        agents = normalizeAgents(await api("GET", "/agents"));
+      } catch {
+        agents = { defaultAgent: null, agents: [] };
+      }
       drafts = /* @__PURE__ */ new Map();
+      expandedBots = /* @__PURE__ */ new Set();
       adding = false;
       addDraft = emptyDraft();
       clearNotice();

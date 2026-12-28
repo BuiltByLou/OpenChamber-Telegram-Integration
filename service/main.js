@@ -1,6 +1,6 @@
 // service/src/main.js
-import os from "node:os";
-import path4 from "node:path";
+import os2 from "node:os";
+import path5 from "node:path";
 
 // node_modules/@openchamber/sdk/dist/scrollbar-style.js
 var GUEST_SCROLLING_ATTRIBUTE = "data-oc-scrolling";
@@ -287,12 +287,204 @@ var CONTROLLERS = new Set(SURFACE_CONTROLLERS);
 
 // service/src/bot-manager.js
 import { rm as rm3 } from "node:fs/promises";
-import path3 from "node:path";
+import path4 from "node:path";
+
+// service/src/agents.js
+import { readdir, readFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+function defaultOpenCodeConfigDir({ env = process.env, homedir = os.homedir() } = {}) {
+  if (env.OPENCODE_CONFIG_DIR) return env.OPENCODE_CONFIG_DIR;
+  if (env.XDG_CONFIG_HOME) return path.join(env.XDG_CONFIG_HOME, "opencode");
+  return path.join(homedir, ".config", "opencode");
+}
+function parseJsonc(text) {
+  let withoutComments = "";
+  let inString = false;
+  let escaped = false;
+  let lineComment = false;
+  let blockComment = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    const next = text[index + 1];
+    if (lineComment) {
+      if (char === "\n") {
+        lineComment = false;
+        withoutComments += char;
+      }
+      continue;
+    }
+    if (blockComment) {
+      if (char === "*" && next === "/") {
+        blockComment = false;
+        index += 1;
+      } else if (char === "\n") {
+        withoutComments += char;
+      }
+      continue;
+    }
+    if (inString) {
+      withoutComments += char;
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      withoutComments += char;
+      continue;
+    }
+    if (char === "/" && next === "/") {
+      lineComment = true;
+      index += 1;
+      continue;
+    }
+    if (char === "/" && next === "*") {
+      blockComment = true;
+      index += 1;
+      continue;
+    }
+    withoutComments += char;
+  }
+  let result = "";
+  inString = false;
+  escaped = false;
+  for (let index = 0; index < withoutComments.length; index += 1) {
+    const char = withoutComments[index];
+    if (inString) {
+      result += char;
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      result += char;
+      continue;
+    }
+    if (char === ",") {
+      let lookahead = index + 1;
+      while (lookahead < withoutComments.length && /\s/.test(withoutComments[lookahead])) lookahead += 1;
+      if (withoutComments[lookahead] === "}" || withoutComments[lookahead] === "]") continue;
+    }
+    result += char;
+  }
+  return JSON.parse(result);
+}
+var BUILTIN_AGENTS = [
+  { id: "build", name: "Build", description: "The default coding agent.", mode: "primary" },
+  { id: "plan", name: "Plan", description: "Read-only planning agent.", mode: "primary" }
+];
+var applyDefinition = (agents, id, definition = {}) => {
+  const existing = agents.get(id);
+  const next = existing ?? {
+    id,
+    name: id,
+    description: "",
+    mode: "primary",
+    hidden: false,
+    disabled: false
+  };
+  if (typeof definition.description === "string" && definition.description.trim()) next.description = definition.description.trim();
+  if (definition.mode === "primary" || definition.mode === "subagent" || definition.mode === "all") next.mode = definition.mode;
+  if (typeof definition.hidden === "boolean") next.hidden = definition.hidden;
+  if (typeof definition.disabled === "boolean") next.disabled = definition.disabled;
+  agents.set(id, next);
+};
+var boolValue = (value) => {
+  if (typeof value === "boolean") return value;
+  if (typeof value !== "string") return void 0;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "true") return true;
+  if (normalized === "false") return false;
+  return void 0;
+};
+var frontmatterValue = (block, key) => {
+  const lines = block.split(/\r?\n/);
+  const start = lines.findIndex((line) => new RegExp(`^${key}\\s*:`).test(line));
+  if (start < 0) return void 0;
+  const collected = [lines[start].replace(new RegExp(`^${key}\\s*:\\s*`), "")];
+  for (let index = start + 1; index < lines.length; index += 1) {
+    if (/^\s+\S/.test(lines[index])) collected.push(lines[index].trim());
+    else break;
+  }
+  let value = collected.join(" ").trim();
+  if (value.startsWith('"') && value.endsWith('"') || value.startsWith("'") && value.endsWith("'")) {
+    value = value.slice(1, -1);
+  }
+  return value;
+};
+var readAgentFile = async (filePath, relativePath) => {
+  let text;
+  try {
+    text = await readFile(filePath, "utf8");
+  } catch {
+    return null;
+  }
+  const match = /^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+  const block = match ? match[1] : "";
+  const declaredName = frontmatterValue(block, "name");
+  const id = declaredName || relativePath.replace(/\.md$/i, "").split(path.sep).join("/");
+  return {
+    id,
+    description: frontmatterValue(block, "description"),
+    mode: frontmatterValue(block, "mode"),
+    hidden: boolValue(frontmatterValue(block, "hidden")),
+    disabled: boolValue(frontmatterValue(block, "disabled"))
+  };
+};
+var walkAgentFiles = async (dir, relative = "") => {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const files = [];
+  for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
+    const nextRelative = relative ? path.join(relative, entry.name) : entry.name;
+    if (entry.isDirectory()) {
+      files.push(...await walkAgentFiles(path.join(dir, entry.name), nextRelative));
+    } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
+      files.push({ filePath: path.join(dir, entry.name), relativePath: nextRelative });
+    }
+  }
+  return files;
+};
+async function listAvailableAgents({ configDir = defaultOpenCodeConfigDir() } = {}) {
+  const agents = /* @__PURE__ */ new Map();
+  for (const agent of BUILTIN_AGENTS) agents.set(agent.id, { ...agent, hidden: false, disabled: false });
+  let defaultAgent = null;
+  for (const fileName of ["opencode.json", "opencode.jsonc"]) {
+    let parsed;
+    try {
+      parsed = parseJsonc(await readFile(path.join(configDir, fileName), "utf8"));
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+    if (typeof parsed.default_agent === "string" && parsed.default_agent.trim()) defaultAgent = parsed.default_agent.trim();
+    if (!parsed.agents || typeof parsed.agents !== "object" || Array.isArray(parsed.agents)) continue;
+    for (const [id, definition] of Object.entries(parsed.agents)) {
+      if (!id || !definition || typeof definition !== "object" || Array.isArray(definition)) continue;
+      applyDefinition(agents, id, definition);
+    }
+  }
+  const files = await walkAgentFiles(path.join(configDir, "agents"));
+  for (const { filePath, relativePath } of files) {
+    const definition = await readAgentFile(filePath, relativePath);
+    if (definition) applyDefinition(agents, definition.id, definition);
+  }
+  const visible = [...agents.values()].filter((agent) => !agent.hidden && !agent.disabled && (agent.mode === "primary" || agent.mode === "all")).map(({ id, name, description }) => ({ id, name, description }));
+  return { defaultAgent, agents: visible };
+}
 
 // service/src/bots.js
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import path from "node:path";
+import { mkdir, readFile as readFile2, rename, rm, writeFile } from "node:fs/promises";
+import path2 from "node:path";
 
 // shared/bot-validation.js
 function normalizeAllowedUsers(value) {
@@ -384,13 +576,13 @@ function createConfigStore(filePath) {
   let sequence = 0;
   const load = async () => {
     try {
-      return normalizeConfig(JSON.parse(await readFile(filePath, "utf8")));
+      return normalizeConfig(JSON.parse(await readFile2(filePath, "utf8")));
     } catch {
       return emptyConfig();
     }
   };
   const write = async (config) => {
-    await mkdir(path.dirname(filePath), { recursive: true });
+    await mkdir(path2.dirname(filePath), { recursive: true });
     const tmp = `${filePath}.tmp-${process.pid}-${++sequence}`;
     try {
       await writeFile(tmp, `${JSON.stringify(config, null, 2)}
@@ -481,8 +673,8 @@ function splitMessage(text, limit = TELEGRAM_MESSAGE_LIMIT) {
 }
 
 // service/src/state.js
-import { mkdir as mkdir2, readFile as readFile2, rename as rename2, writeFile as writeFile2, rm as rm2 } from "node:fs/promises";
-import path2 from "node:path";
+import { mkdir as mkdir2, readFile as readFile3, rename as rename2, writeFile as writeFile2, rm as rm2 } from "node:fs/promises";
+import path3 from "node:path";
 var emptyState = () => ({ offset: 0, chats: {} });
 var isValid = (value) => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -495,14 +687,14 @@ function createStateStore(filePath) {
   let sequence = 0;
   const load = async () => {
     try {
-      const parsed = JSON.parse(await readFile2(filePath, "utf8"));
+      const parsed = JSON.parse(await readFile3(filePath, "utf8"));
       return isValid(parsed) ? { offset: parsed.offset, chats: { ...parsed.chats } } : emptyState();
     } catch {
       return emptyState();
     }
   };
   const write = async (state) => {
-    await mkdir2(path2.dirname(filePath), { recursive: true });
+    await mkdir2(path3.dirname(filePath), { recursive: true });
     const tmp = `${filePath}.tmp-${process.pid}-${++sequence}`;
     try {
       await writeFile2(tmp, `${JSON.stringify(state, null, 2)}
@@ -1114,10 +1306,11 @@ function createBotManager({
   typingIntervalMs = 4e3,
   telegramFactory,
   runPollerImpl = runPoller,
+  listAgents = listAvailableAgents,
   onNoteChange
 }) {
-  const configStore = createConfigStore(path3.join(dataDir2, "config.json"));
-  const botsDir = path3.join(dataDir2, "bots");
+  const configStore = createConfigStore(path4.join(dataDir2, "config.json"));
+  const botsDir = path4.join(dataDir2, "bots");
   const makeTelegram = telegramFactory ?? ((token) => createTelegram({ token, baseUrl, fetchImpl }));
   let config = emptyConfig();
   let started = false;
@@ -1147,7 +1340,7 @@ function createBotManager({
     }
   };
   const startRuntime = async (bot) => {
-    const stateStore = createStateStore(path3.join(botsDir, bot.id, "state.json"));
+    const stateStore = createStateStore(path4.join(botsDir, bot.id, "state.json"));
     const telegram = makeTelegram(bot.token);
     const bridge = createBridge({ host: host2, telegram, store: stateStore, logger, typingIntervalMs });
     await bridge.init();
@@ -1262,7 +1455,7 @@ function createBotManager({
     config = next;
     await stopRuntime(id);
     statuses.delete(id);
-    await rm3(path3.join(botsDir, id), { recursive: true, force: true }).catch((error) => {
+    await rm3(path4.join(botsDir, id), { recursive: true, force: true }).catch((error) => {
       logger.warn(`[telegram] n\xE3o consegui apagar o estado do bot "${existing.name}": ${error instanceof Error ? error.message : String(error)}`);
     });
     syncNote();
@@ -1301,6 +1494,7 @@ function createBotManager({
     removeBot,
     setTypingIndicator,
     handleSessionEvent,
+    getAvailableAgents: () => listAgents(),
     stopAll
   };
 }
@@ -1383,6 +1577,14 @@ function createServiceServer({ manager: manager2, token, parseSessionEvent, logg
       json(res, 200, manager2.getPublicConfig());
       return;
     }
+    if (url.pathname === "/agents" && method === "GET") {
+      try {
+        json(res, 200, await manager2.getAvailableAgents());
+      } catch (error) {
+        fail(res, error);
+      }
+      return;
+    }
     if (url.pathname === "/config" && method === "PATCH") {
       try {
         const body = parseJsonObject(await readBody(req));
@@ -1442,7 +1644,7 @@ if (!port || !serviceToken) {
   console.error("[telegram] OPENCHAMBER_SERVICE_PORT and OPENCHAMBER_SERVICE_TOKEN are required");
   process.exit(1);
 }
-var dataDir = process.env[OPENCHAMBER_SERVICE_DATA_DIR] || path4.join(os.tmpdir(), "openchamber-telegram");
+var dataDir = process.env[OPENCHAMBER_SERVICE_DATA_DIR] || path5.join(os2.tmpdir(), "openchamber-telegram");
 var telegramApiBase = process.env.TELEGRAM_API_BASE || "https://api.telegram.org";
 var host = createServiceHost({ env: process.env });
 var manager = createBotManager({

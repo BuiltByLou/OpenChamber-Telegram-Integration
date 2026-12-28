@@ -11,6 +11,9 @@ The extension only carries messages, replies and agent requests between Telegram
 ## Features
 
 - **Multiple Telegram bots**, added and removed from the extension's own panel, each with its own name, token, allowed users and agent.
+- **Collapsible bot cards** in the panel: click a bot's header to expand or collapse its setup.
+- **Agent dropdown** listing the visible primary agents available in OpenCode (built-in `build` and `plan`, plus custom agents from the OpenCode config and Markdown agent files), with a default-agent option.
+- Detailed **How to connect** instructions on the extension page in **Settings → Extensions**, placed after the details section.
 - Telegram **long polling** (`getUpdates`) per bot, so no public webhook, domain or open port is needed.
 - Private chats only, restricted to numeric Telegram user IDs in each bot's **Allowed users**.
 - One persistent OpenChamber Chat session per bot and Telegram chat, created with that bot's configured agent.
@@ -55,16 +58,16 @@ Enter the absolute path of this repository (the folder containing `package.json`
    - start sessions and send messages on its own;
    - read what the agent says in the background;
    - answer permission and question requests.
-2. Open the **Telegram** icon on the OpenChamber panel rail. The panel is the configuration screen.
+2. The extension page in **Settings → Extensions** shows a **How to connect** section after **Details** with the same steps. Open the **Telegram** icon on the right-hand OpenChamber panel rail; the panel is the configuration screen.
 3. Choose **Add bot** and fill in:
    - **Name** — a label to tell your bots apart, for example `Recipes`.
    - **Bot token** — the token from @BotFather.
    - **Allowed users** — numeric Telegram user IDs allowed to talk to this bot, separated by commas (for example `123456789, 987654321`). An empty or invalid list is rejected.
-   - **Agent** — OpenCode agent ID used when this bot creates a new conversation (for example `dev`). Leave empty to use the OpenCode default agent.
+   - **Agent** — pick an agent from the dropdown. **Default agent** uses the OpenCode default; the other entries are the available visible primary agents.
 4. Repeat **Add bot** for each additional bot. Each bot starts polling Telegram immediately.
 5. Send a private message or link to the bot on Telegram.
 
-Each bot card has **Save** and **Remove**. Editing the name, allowed users or agent applies live. Entering a new token and saving restarts that bot's polling with the new token; leaving the token blank keeps the saved one. **Remove** asks for confirmation, stops that bot, and deletes its saved chat mappings; the OpenChamber Chats themselves stay under **Chats**.
+Each bot card is a toggle box: its header shows the name and status, and clicking it expands or collapses the setup fields. A newly added bot opens expanded; existing bots start collapsed. Inside an expanded card, **Save** applies changes and **Remove** asks for confirmation, stops that bot, and deletes its saved chat mappings; the OpenChamber Chats themselves stay under **Chats**. Editing the name, allowed users or agent applies live. Entering a new token and saving restarts that bot's polling with the new token; leaving the token blank keeps the saved one.
 
 The **Typing indicator** switch at the top of the panel applies to every bot immediately. Turning it off stops active indicators and sends no `sendChatAction` calls.
 
@@ -79,7 +82,7 @@ Configuration moved from the fixed **Settings → Extensions** fields into the e
 | **Name** | Label for the bot, 1 to 64 characters. |
 | **Bot token** | Token from @BotFather. Required when adding a bot; leave blank while editing to keep the saved token. Never shown again by the panel or the service's public API. |
 | **Allowed users** | Numeric Telegram user IDs, separated by commas or spaces. `telegram:` and `tg:` prefixes are accepted and normalized. Invalid entries are rejected. |
-| **Agent** | OpenCode agent ID for new conversations. Empty uses the OpenCode default agent. |
+| **Agent** | Dropdown of available visible primary agents for new conversations, plus **Default agent** (empty value, uses the OpenCode default). The list includes built-in `build` and `plan` and custom primary agents from OpenCode configuration; hidden, disabled and subagent-only agents are left out. A bot whose saved agent is not in the current list still shows it as “(current)” so saving other fields does not lose it. |
 | **Typing indicator** | Global switch for all bots; on by default. |
 
 Each bot card shows a status badge: **Running**, **Token rejected**, **Error**, **Starting** or **Stopped**. If a bot's token is rejected, the extension card in **Settings → Extensions** also shows a configuration note naming the bot.
@@ -121,6 +124,8 @@ The extension is one OpenChamber package with a rail panel, a loopback service a
 - `package.json` declares the extension identity, `panel.entry` (the configuration screen), `service.keepRunning`, `sessionControl` (with answers) and the `sessionEvents` subscription.
 - OpenChamber starts the bundled `service/main.js` on loopback and passes it a service token, a callback URL and a private data folder. The service authenticates every host call and every incoming request.
 - The panel talks to the service through OpenChamber's `serviceRequest` proxy. It reads a public configuration (tokens are never returned) and adds, updates or removes bots through `GET /config`, `PATCH /config`, `POST /bots`, `PUT /bots/:id` and `DELETE /bots/:id`.
+- The Agent dropdown is filled from `GET /agents`. The service reads OpenCode's configuration (`opencode.json` / `opencode.jsonc` under the OpenCode config directory and Markdown files under `agents/`), keeps built-in `build` and `plan`, applies `hidden`, `disabled` and `mode` rules, and returns only primary-capable visible agents plus the configured `default_agent`. A bot whose saved agent is no longer listed still keeps that value as “(current)”.
+- Bot cards are toggle boxes; the open/closed state is kept while the panel is open, while status badges refresh every 5 seconds. The **How to connect** section on the extension page is rendered by OpenChamber from a settings section because that is the only place it can appear between **Details** and the following sections.
 - The service stores bots in `config.json` in its data folder (file mode `0600`). Each bot gets its own state file at `bots/<id>/state.json` with its Telegram update offset and chat-to-session mapping.
 - Every bot runs its own `getUpdates` long-poll loop. Incoming private messages are checked against that bot's **Allowed users**; everyone else and all group messages are ignored.
 - The first accepted message in a Telegram chat calls `sessions.start` with `projectId: "openchamber:chats"` and that bot's agent. OpenChamber creates a Chat session and sends the message to the agent. Later messages use `sessions.send` on the same session. If the session no longer exists, the mapping is dropped and a new Chat session is created.
@@ -156,7 +161,7 @@ The extension is one OpenChamber package with a rail panel, a loopback service a
 - One active session per bot and Telegram chat; a second message goes to the same session.
 - At most 20 bots are supported.
 - A link is passed to the agent as ordinary text. Recipe extraction, transcripts, saving recipes and other workflows are not part of this extension.
-- Agent and project configuration is done in OpenChamber/OpenCode; each bot only selects the agent ID for its new Chat sessions.
+- Agent and project configuration is done in OpenChamber/OpenCode; each bot only selects the agent ID for its new Chat sessions. The Agent dropdown reads OpenCode config files, so agents registered only dynamically by plugins do not appear; a saved agent that is not listed is kept as “(current)”.
 - Upgrading from 1.0.1 requires adding your bot again in the panel; old fixed settings and chat mappings are not migrated.
 
 ## Repository layout
@@ -176,6 +181,7 @@ service/
     main.js             env, host client, server and manager startup, shutdown
     bot-manager.js      per-bot runtimes, pollers, config updates, session-event routing
     bots.js             bot config validation, config store (0600) and public config
+    agents.js           available OpenCode agents discovery for the Agent dropdown
     bridge.js           Telegram update and session-event handling, pending prompts
     config.js           runtime settings parsing for a bot
     poller.js           long-polling loop, backoff and unauthorized handling

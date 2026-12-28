@@ -4,6 +4,7 @@ import {
   mountBadge,
   mountBanner,
   mountButton,
+  mountSelect,
   mountSwitch,
   mountTextField,
 } from '@openchamber/sdk/ui';
@@ -24,10 +25,36 @@ const STATUS = {
 
 const emptyDraft = () => ({ name: '', token: '', allowedUsers: '', agent: '' });
 const draftFromBot = (bot) => ({ name: bot.name, token: '', allowedUsers: bot.allowedUsers, agent: bot.agent ?? '' });
+const normalizeAgents = (value) => ({
+  defaultAgent: typeof value?.defaultAgent === 'string' ? value.defaultAgent : null,
+  agents: Array.isArray(value?.agents) ? value.agents.filter((agent) => agent && typeof agent.id === 'string') : [],
+});
+
+const agentOptions = (current = '') => {
+  const available = agents.agents ?? [];
+  const options = [{
+    id: '',
+    label: agents.defaultAgent ? `Default agent (${agents.defaultAgent})` : 'Default agent',
+    hint: 'Use the OpenCode default agent',
+  }];
+  for (const agent of available) {
+    options.push({
+      id: agent.id,
+      label: agent.name || agent.id,
+      ...(agent.description ? { hint: agent.description } : {}),
+    });
+  }
+  if (current && !available.some((agent) => agent.id === current)) {
+    options.push({ id: current, label: `${current} (current)`, hint: 'Not found in the current OpenCode configuration' });
+  }
+  return options;
+};
 
 let mounted = false;
 let config = null;
 let drafts = new Map();
+let expandedBots = new Set();
+let agents = { defaultAgent: null, agents: [] };
 let adding = false;
 let addDraft = emptyDraft();
 let loading = true;
@@ -133,12 +160,7 @@ const build = () => {
     label: 'Add bot',
     size: 'sm',
     disabled: true,
-    onClick: () => {
-      adding = true;
-      addDraft = emptyDraft();
-      renderAddForm();
-      updateAddButton();
-    },
+    onClick: () => { void openAddForm(); },
   });
   sectionHead.append(botsHeading, addRoot);
   const addFormRoot = document.createElement('div');
@@ -159,6 +181,18 @@ const updateAddButton = () => {
   addButton.update({ disabled: loading || !config || adding });
 };
 
+const openAddForm = async () => {
+  try {
+    agents = normalizeAgents(await api('GET', '/agents'));
+  } catch {
+    void 0;
+  }
+  adding = true;
+  addDraft = emptyDraft();
+  renderAddForm();
+  updateAddButton();
+};
+
 const renderAddForm = () => {
   if (!els) return;
   els.addFormRoot.replaceChildren();
@@ -177,6 +211,15 @@ const renderAddForm = () => {
   fields.className = 'tg-fields';
   card.append(fields);
 
+  const agentSelect = mountSelect(fields, {
+    label: 'Agent',
+    value: addDraft.agent || '',
+    options: agentOptions(addDraft.agent),
+    onChange: (value) => {
+      addDraft.agent = value;
+      agentSelect.update({ value });
+    },
+  });
   const handles = {
     name: mountTextField(fields, {
       label: 'Name',
@@ -200,13 +243,7 @@ const renderAddForm = () => {
       helper: 'Numeric Telegram user IDs, separated by commas.',
       onChange: (value) => { addDraft.allowedUsers = value; },
     }),
-    agent: mountTextField(fields, {
-      label: 'Agent',
-      value: addDraft.agent,
-      placeholder: 'dev',
-      helper: 'OpenCode agent ID. Leave empty to use the default agent.',
-      onChange: (value) => { addDraft.agent = value; },
-    }),
+    agent: agentSelect,
   };
 
   const actions = document.createElement('div');
@@ -242,7 +279,10 @@ const submitAdd = async (handles, createButton) => {
   clearNotice();
   createButton.update({ loading: true, disabled: true });
   try {
+    const existingIds = new Set((config?.bots ?? []).map((bot) => bot.id));
     const next = await api('POST', '/bots', addDraft);
+    const created = next.bots.find((bot) => !existingIds.has(bot.id));
+    if (created) expandedBots.add(created.id);
     adding = false;
     addDraft = emptyDraft();
     applyConfig(next);
@@ -261,27 +301,54 @@ const renderBotCard = (bot) => {
   card.className = 'tg-card tg-bot-card';
   card.dataset.botId = bot.id;
 
-  const head = document.createElement('div');
-  head.className = 'tg-card-head';
+  const head = document.createElement('button');
+  head.type = 'button';
+  head.className = 'tg-card-head tg-card-toggle';
+  head.setAttribute('aria-expanded', String(expandedBots.has(bot.id)));
+
   const heading = document.createElement('h3');
   heading.textContent = bot.name || draft.name || 'Bot';
+  const titleWrap = document.createElement('span');
+  titleWrap.className = 'tg-card-title';
+  titleWrap.append(heading);
+
   const status = STATUS[bot.status] ?? { label: bot.status || 'Unknown', tone: 'neutral' };
   const statusRoot = document.createElement('span');
   const badge = mountBadge(statusRoot, { label: status.label, tone: status.tone });
   badgeHandles.set(bot.id, badge);
-  head.append(heading, statusRoot);
+  const chevron = document.createElement('span');
+  chevron.className = 'tg-chevron';
+  chevron.setAttribute('aria-hidden', 'true');
+  const meta = document.createElement('span');
+  meta.className = 'tg-card-meta';
+  meta.append(statusRoot, chevron);
+  head.append(titleWrap, meta);
   card.append(head);
+
+  const body = document.createElement('div');
+  body.className = 'tg-card-body';
+  body.hidden = !expandedBots.has(bot.id);
+
+  const setExpanded = (value) => {
+    if (value) expandedBots.add(bot.id);
+    else expandedBots.delete(bot.id);
+    head.setAttribute('aria-expanded', String(value));
+    body.hidden = !value;
+  };
+  head.addEventListener('click', () => setExpanded(!expandedBots.has(bot.id)));
 
   const fields = document.createElement('div');
   fields.className = 'tg-fields';
-  card.append(fields);
 
   const handles = {
     name: mountTextField(fields, {
       label: 'Name',
       value: draft.name,
       helper: 'A label to tell your bots apart.',
-      onChange: (value) => { draft.name = value; },
+      onChange: (value) => {
+        draft.name = value;
+        heading.textContent = value.trim() || 'Bot';
+      },
     }),
     token: mountTextField(fields, {
       label: 'Bot token',
@@ -298,12 +365,14 @@ const renderBotCard = (bot) => {
       helper: 'Numeric Telegram user IDs, separated by commas.',
       onChange: (value) => { draft.allowedUsers = value; },
     }),
-    agent: mountTextField(fields, {
+    agent: mountSelect(fields, {
       label: 'Agent',
-      value: draft.agent,
-      placeholder: 'dev',
-      helper: 'OpenCode agent ID. Leave empty to use the default agent.',
-      onChange: (value) => { draft.agent = value; },
+      value: draft.agent || '',
+      options: agentOptions(draft.agent),
+      onChange: (value) => {
+        draft.agent = value;
+        handles.agent.update({ value });
+      },
     }),
   };
 
@@ -314,7 +383,8 @@ const renderBotCard = (bot) => {
   const cancelRoot = document.createElement('span');
   cancelRoot.hidden = true;
   actions.append(saveRoot, removeRoot, cancelRoot);
-  card.append(actions);
+  body.append(fields, actions);
+  card.append(body);
 
   let confirming = false;
   let confirmTimer = null;
@@ -393,6 +463,7 @@ const submitRemove = async (bot, handles, saveButton, removeButton, setConfirmin
   removeButton.update({ loading: true, disabled: true });
   try {
     const next = await api('DELETE', `/bots/${encodeURIComponent(bot.id)}`);
+    expandedBots.delete(bot.id);
     applyConfig(next);
     showNotice('success', `Removed "${bot.name}"`, 'Its Telegram polling stopped and its saved chat mapping was deleted.');
   } catch (error) {
@@ -487,7 +558,13 @@ const loadConfig = async () => {
   renderAll();
   try {
     const next = await api('GET', '/config');
+    try {
+      agents = normalizeAgents(await api('GET', '/agents'));
+    } catch {
+      agents = { defaultAgent: null, agents: [] };
+    }
     drafts = new Map();
+    expandedBots = new Set();
     adding = false;
     addDraft = emptyDraft();
     clearNotice();

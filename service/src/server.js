@@ -86,6 +86,15 @@ export function createServiceServer({ manager, token, parseSessionEvent, logger 
       return;
     }
 
+    if (url.pathname === '/agents' && method === 'GET') {
+      try {
+        json(res, 200, await manager.getAvailableAgents());
+      } catch (error) {
+        fail(res, error);
+      }
+      return;
+    }
+
     if (url.pathname === '/config' && method === 'PATCH') {
       try {
         const body = parseJsonObject(await readBody(req));
