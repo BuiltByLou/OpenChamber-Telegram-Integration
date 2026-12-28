@@ -1,4 +1,4 @@
-import { parseSettings } from './config.js';
+import { parseBotSettings } from './config.js';
 import { splitMessage } from './format.js';
 import { emptyState } from './state.js';
 import { createTypingIndicator } from './typing.js';
@@ -20,7 +20,7 @@ const short = (text, limit = 80) => (text.length <= limit ? text : `${text.slice
 
 export function createBridge({ host, telegram, store, logger = console, typingIntervalMs = 4000 }) {
   let state = emptyState();
-  let config = parseSettings({});
+  let config = parseBotSettings({});
   let pendingSequence = 0;
   const typing = createTypingIndicator({
     telegram,
@@ -48,7 +48,7 @@ export function createBridge({ host, telegram, store, logger = console, typingIn
   };
 
   const applySettings = (raw) => {
-    config = parseSettings(raw);
+    config = parseBotSettings(raw);
     if (!config.typingIndicator) typing.stopAll();
     return config;
   };

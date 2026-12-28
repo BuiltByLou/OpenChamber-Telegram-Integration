@@ -11,19 +11,40 @@ if (!parsed.ok) {
 }
 
 const problems = [];
-const service = parsed.manifest.contributes.service;
+const contributes = parsed.manifest.contributes;
+const exists = (file) => readFile(file, 'utf8').then((text) => text, () => null);
+
+const service = contributes.service;
 if (service) {
-  let code = '';
-  try {
-    code = await readFile(path.join(root, service.entry), 'utf8');
-  } catch {
+  const code = await exists(path.join(root, service.entry));
+  if (code === null) {
     problems.push(`${service.entry} is missing. Run npm run build.`);
+  } else {
+    if (/from\s+["']@openchamber\/sdk/.test(code)) {
+      problems.push(`${service.entry} still imports @openchamber/sdk. Run npm run build.`);
+    }
+    if (!code.includes('OPENCHAMBER_SERVICE_PORT')) {
+      problems.push(`${service.entry} never reads OPENCHAMBER_SERVICE_PORT, so the host cannot reach it.`);
+    }
   }
-  if (code && /from\s+["']@openchamber\/sdk/.test(code)) {
-    problems.push(`${service.entry} still imports @openchamber/sdk. Run npm run build.`);
-  }
-  if (code && !code.includes('OPENCHAMBER_SERVICE_PORT')) {
-    problems.push(`${service.entry} never reads OPENCHAMBER_SERVICE_PORT, so the host cannot reach it.`);
+}
+
+const panel = contributes.panel;
+if (panel?.entry) {
+  const html = await exists(path.join(root, panel.entry));
+  if (html === null) {
+    problems.push(`${panel.entry} is missing.`);
+  } else {
+    for (const match of html.matchAll(/<script[^>]*\ssrc=["']([^"']+)["']/g)) {
+      const source = match[1];
+      if (!source || /^[a-z]+:/i.test(source)) continue;
+      if (source.endsWith('.ts')) {
+        problems.push(`${panel.entry} loads ${source}. Load the bundled .js file.`);
+        continue;
+      }
+      const file = path.join(root, path.dirname(panel.entry), source);
+      if (await exists(file) === null) problems.push(`${panel.entry} loads ${source}, which is missing. Run npm run build.`);
+    }
   }
 }
 

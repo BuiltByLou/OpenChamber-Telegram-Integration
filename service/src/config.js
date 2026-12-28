@@ -1,4 +1,4 @@
-const splitEntries = (value) => String(value ?? '').split(/[\s,;]+/).filter(Boolean);
+import { normalizeAllowedUsers } from '../../shared/bot-validation.js';
 
 const parseBoolean = (value, fallback) => {
   if (value === undefined || value === null || value === '') return fallback;
@@ -9,32 +9,26 @@ const parseBoolean = (value, fallback) => {
   return fallback;
 };
 
-export function parseSettings(raw = {}) {
-  const token = typeof raw.token === 'string' ? raw.token.trim() : '';
+export function parseBotSettings(raw = {}) {
   const agent = typeof raw.agent === 'string' && raw.agent.trim() ? raw.agent.trim() : null;
   const typingIndicator = parseBoolean(raw['typing-indicator'], true);
-  const allowedUsers = new Set();
-  const invalidAllowedUsers = [];
+  const users = normalizeAllowedUsers(raw['allowed-users']);
+  return {
+    agent,
+    typingIndicator,
+    allowedUsers: new Set(users.ids),
+    invalidAllowedUsers: users.invalid,
+  };
+}
 
-  for (const entry of splitEntries(raw['allowed-users'])) {
-    const id = entry.replace(/^(?:telegram|tg):/i, '');
-    if (/^\d+$/.test(id)) allowedUsers.add(id);
-    else invalidAllowedUsers.push(entry);
-  }
-
+export function parseSettings(raw = {}) {
+  const token = typeof raw.token === 'string' ? raw.token.trim() : '';
+  const bot = parseBotSettings(raw);
   let problem = null;
   if (!token) {
     problem = 'Falta o Token do bot do Telegram nas opções da extensão.';
-  } else if (allowedUsers.size === 0) {
+  } else if (bot.allowedUsers.size === 0) {
     problem = 'Falta o Allowed User (ID numérico do Telegram) nas opções da extensão.';
   }
-
-  return {
-    token: token || null,
-    agent,
-    typingIndicator,
-    allowedUsers,
-    invalidAllowedUsers,
-    problem,
-  };
+  return { token: token || null, ...bot, problem };
 }

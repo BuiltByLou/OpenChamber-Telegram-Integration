@@ -181,7 +181,22 @@ test('built service bridges Telegram messages and session events end to end', as
       return res.ok;
     }, { label: 'service health' });
 
+    const addedResponse = await fetch(`${baseUrl}/bots`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${SERVICE_TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'Integration bot', token: TELEGRAM_TOKEN, allowedUsers: String(ALLOWED_USER), agent: 'dev' }),
+    });
+    assert.equal(addedResponse.status, 200);
+    const addedBody = await addedResponse.json();
+    assert.equal(addedBody.bots.length, 1);
+    assert.equal(addedBody.bots[0].hasToken, true);
+    assert.equal(addedBody.bots[0].status, 'running');
+    assert.equal(JSON.stringify(addedBody).includes(TELEGRAM_TOKEN), false);
+    const botId = addedBody.bots[0].id;
+    assert.equal(JSON.parse(await readFile(path.join(dataDir, 'config.json'), 'utf8')).bots[0].token, TELEGRAM_TOKEN);
+
     await waitFor(() => telegram.calls.getMe >= 1, { label: 'Telegram getMe' });
+    await waitFor(() => host.calls.some((call) => call.method === 'status.set' && call.input.needsConfiguration === null), { label: 'configuration note cleared' });
 
     telegram.push({
       update_id: 1,
@@ -229,7 +244,7 @@ test('built service bridges Telegram messages and session events end to end', as
     await waitFor(() => host.calls.filter((call) => call.method === 'sessions.start').length === 2, { label: 'second sessions.start' });
 
     const state = await waitFor(async () => {
-      const parsed = JSON.parse(await readFile(path.join(dataDir, 'state.json'), 'utf8'));
+      const parsed = JSON.parse(await readFile(path.join(dataDir, 'bots', botId, 'state.json'), 'utf8'));
       return parsed.chats['100'] === 'ses_int_2' && parsed.offset >= 4 ? parsed : null;
     }, { label: 'state mapping for the second session and saved offset' });
     assert.ok(state.offset >= 4);

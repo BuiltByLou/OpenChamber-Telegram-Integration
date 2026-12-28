@@ -1,6 +1,6 @@
 // service/src/main.js
 import os from "node:os";
-import path2 from "node:path";
+import path4 from "node:path";
 
 // node_modules/@openchamber/sdk/dist/scrollbar-style.js
 var GUEST_SCROLLING_ATTRIBUTE = "data-oc-scrolling";
@@ -285,8 +285,164 @@ var QUOTA_PROVIDER_IDLE_MS = 10 * 6e4;
 var SURFACE_CONTROLLERS = ["none", "agent", "user"];
 var CONTROLLERS = new Set(SURFACE_CONTROLLERS);
 
+// service/src/bot-manager.js
+import { rm as rm3 } from "node:fs/promises";
+import path3 from "node:path";
+
+// service/src/bots.js
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+// shared/bot-validation.js
+function normalizeAllowedUsers(value) {
+  const ids = [];
+  const invalid = [];
+  for (const entry of String(value ?? "").split(/[\s,;]+/).filter(Boolean)) {
+    const id = entry.replace(/^(?:telegram|tg):/i, "");
+    if (/^\d+$/.test(id)) {
+      if (!ids.includes(id)) ids.push(id);
+    } else {
+      invalid.push(entry);
+    }
+  }
+  return { ids, invalid, value: ids.join(", ") };
+}
+function validateBotInput(input, { requireToken = true } = {}) {
+  const name = typeof input?.name === "string" ? input.name.trim() : "";
+  if (!name) return { ok: false, field: "name", error: "Name is required." };
+  if (name.length > 64) return { ok: false, field: "name", error: "Name must be at most 64 characters." };
+  const token = typeof input?.token === "string" ? input.token.trim() : "";
+  if (requireToken && !token) return { ok: false, field: "token", error: "Bot token is required." };
+  if (token.length > 256) return { ok: false, field: "token", error: "Bot token is too long." };
+  const users = normalizeAllowedUsers(input?.allowedUsers);
+  if (users.invalid.length > 0) {
+    return {
+      ok: false,
+      field: "allowedUsers",
+      error: `Allowed users must be numeric Telegram IDs. Invalid: ${users.invalid.join(", ")}`
+    };
+  }
+  if (users.ids.length === 0) {
+    return { ok: false, field: "allowedUsers", error: "Add at least one numeric Telegram user ID." };
+  }
+  const agent = typeof input?.agent === "string" ? input.agent.trim() : "";
+  if (agent.length > 128) return { ok: false, field: "agent", error: "Agent ID must be at most 128 characters." };
+  return {
+    ok: true,
+    value: {
+      name,
+      token,
+      allowedUsers: users.value,
+      agent: agent || null
+    }
+  };
+}
+
+// service/src/bots.js
+var MAX_BOTS = 20;
+var ConfigError = class extends Error {
+  constructor(message, status = 400) {
+    super(message);
+    this.name = "ConfigError";
+    this.status = status;
+  }
+};
+var emptyConfig = () => ({ version: 1, typingIndicator: true, bots: [] });
+var newBotId = () => `bot_${randomUUID()}`;
+var isText = (value) => typeof value === "string" && value.length > 0;
+var normalizeBot = (value) => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  if (!isText(value.id) || !isText(value.name) || !isText(value.token)) return null;
+  if (typeof value.allowedUsers !== "string") return null;
+  const agent = typeof value.agent === "string" && value.agent.trim() ? value.agent.trim() : null;
+  return {
+    id: value.id,
+    name: value.name.trim(),
+    token: value.token.trim(),
+    allowedUsers: value.allowedUsers,
+    agent
+  };
+};
+var normalizeConfig = (raw) => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return emptyConfig();
+  const typingIndicator = typeof raw.typingIndicator === "boolean" ? raw.typingIndicator : true;
+  const seen = /* @__PURE__ */ new Set();
+  const bots = [];
+  if (Array.isArray(raw.bots)) {
+    for (const entry of raw.bots) {
+      const bot = normalizeBot(entry);
+      if (!bot || seen.has(bot.id)) continue;
+      seen.add(bot.id);
+      bots.push(bot);
+    }
+  }
+  return { version: 1, typingIndicator, bots };
+};
+function createConfigStore(filePath) {
+  let writing = Promise.resolve();
+  let sequence = 0;
+  const load = async () => {
+    try {
+      return normalizeConfig(JSON.parse(await readFile(filePath, "utf8")));
+    } catch {
+      return emptyConfig();
+    }
+  };
+  const write = async (config) => {
+    await mkdir(path.dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.tmp-${process.pid}-${++sequence}`;
+    try {
+      await writeFile(tmp, `${JSON.stringify(config, null, 2)}
+`, { encoding: "utf8", mode: 384 });
+      await rename(tmp, filePath);
+    } catch (error) {
+      await rm(tmp, { force: true }).catch(() => {
+      });
+      throw error;
+    }
+  };
+  const save = (config) => {
+    const run = writing.then(() => write(normalizeConfig(config)));
+    writing = run.catch(() => {
+    });
+    return run;
+  };
+  return { load, save };
+}
+function createBot(input, { id = newBotId(), existingIds = [] } = {}) {
+  if (existingIds.includes(id)) throw new ConfigError("Bot ID already exists.");
+  const check = validateBotInput(input, { requireToken: true });
+  if (!check.ok) throw new ConfigError(check.error);
+  return { id, ...check.value };
+}
+function applyBotUpdate(bot, patch = {}) {
+  const merged = {
+    name: patch.name !== void 0 ? patch.name : bot.name,
+    token: typeof patch.token === "string" && patch.token.trim() ? patch.token : bot.token,
+    allowedUsers: patch.allowedUsers !== void 0 ? patch.allowedUsers : bot.allowedUsers,
+    agent: patch.agent !== void 0 ? patch.agent : bot.agent ?? ""
+  };
+  const check = validateBotInput(merged, { requireToken: true });
+  if (!check.ok) throw new ConfigError(check.error);
+  return { ...bot, ...check.value };
+}
+function publicConfig(config, statuses = /* @__PURE__ */ new Map()) {
+  const statusOf = (id) => (typeof statuses.get === "function" ? statuses.get(id) : statuses[id]) ?? "stopped";
+  return {
+    typingIndicator: config.typingIndicator,
+    bots: config.bots.map((bot) => ({
+      id: bot.id,
+      name: bot.name,
+      allowedUsers: bot.allowedUsers,
+      agent: bot.agent ?? "",
+      hasToken: Boolean(bot.token),
+      status: statusOf(bot.id)
+    }))
+  };
+}
+
 // service/src/config.js
-var splitEntries = (value) => String(value ?? "").split(/[\s,;]+/).filter(Boolean);
 var parseBoolean = (value, fallback) => {
   if (value === void 0 || value === null || value === "") return fallback;
   if (typeof value === "boolean") return value;
@@ -295,30 +451,15 @@ var parseBoolean = (value, fallback) => {
   if (["false", "0", "off", "no"].includes(normalized)) return false;
   return fallback;
 };
-function parseSettings(raw = {}) {
-  const token = typeof raw.token === "string" ? raw.token.trim() : "";
+function parseBotSettings(raw = {}) {
   const agent = typeof raw.agent === "string" && raw.agent.trim() ? raw.agent.trim() : null;
   const typingIndicator = parseBoolean(raw["typing-indicator"], true);
-  const allowedUsers = /* @__PURE__ */ new Set();
-  const invalidAllowedUsers = [];
-  for (const entry of splitEntries(raw["allowed-users"])) {
-    const id = entry.replace(/^(?:telegram|tg):/i, "");
-    if (/^\d+$/.test(id)) allowedUsers.add(id);
-    else invalidAllowedUsers.push(entry);
-  }
-  let problem = null;
-  if (!token) {
-    problem = "Falta o Token do bot do Telegram nas op\xE7\xF5es da extens\xE3o.";
-  } else if (allowedUsers.size === 0) {
-    problem = "Falta o Allowed User (ID num\xE9rico do Telegram) nas op\xE7\xF5es da extens\xE3o.";
-  }
+  const users = normalizeAllowedUsers(raw["allowed-users"]);
   return {
-    token: token || null,
     agent,
     typingIndicator,
-    allowedUsers,
-    invalidAllowedUsers,
-    problem
+    allowedUsers: new Set(users.ids),
+    invalidAllowedUsers: users.invalid
   };
 }
 
@@ -340,8 +481,8 @@ function splitMessage(text, limit = TELEGRAM_MESSAGE_LIMIT) {
 }
 
 // service/src/state.js
-import { mkdir, readFile, rename, writeFile, rm } from "node:fs/promises";
-import path from "node:path";
+import { mkdir as mkdir2, readFile as readFile2, rename as rename2, writeFile as writeFile2, rm as rm2 } from "node:fs/promises";
+import path2 from "node:path";
 var emptyState = () => ({ offset: 0, chats: {} });
 var isValid = (value) => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -354,21 +495,21 @@ function createStateStore(filePath) {
   let sequence = 0;
   const load = async () => {
     try {
-      const parsed = JSON.parse(await readFile(filePath, "utf8"));
+      const parsed = JSON.parse(await readFile2(filePath, "utf8"));
       return isValid(parsed) ? { offset: parsed.offset, chats: { ...parsed.chats } } : emptyState();
     } catch {
       return emptyState();
     }
   };
   const write = async (state) => {
-    await mkdir(path.dirname(filePath), { recursive: true });
+    await mkdir2(path2.dirname(filePath), { recursive: true });
     const tmp = `${filePath}.tmp-${process.pid}-${++sequence}`;
     try {
-      await writeFile(tmp, `${JSON.stringify(state, null, 2)}
+      await writeFile2(tmp, `${JSON.stringify(state, null, 2)}
 `, { encoding: "utf8", mode: 384 });
-      await rename(tmp, filePath);
+      await rename2(tmp, filePath);
     } catch (error) {
-      await rm(tmp, { force: true }).catch(() => {
+      await rm2(tmp, { force: true }).catch(() => {
       });
       throw error;
     }
@@ -383,7 +524,7 @@ function createStateStore(filePath) {
 }
 
 // service/src/typing.js
-function createTypingIndicator({ telegram: telegram2, isEnabled, logger = console, intervalMs = 4e3 }) {
+function createTypingIndicator({ telegram, isEnabled, logger = console, intervalMs = 4e3 }) {
   const timers = /* @__PURE__ */ new Map();
   const stop = (chatId) => {
     const timer = timers.get(chatId);
@@ -400,7 +541,7 @@ function createTypingIndicator({ telegram: telegram2, isEnabled, logger = consol
       return;
     }
     try {
-      await telegram2.sendChatAction(chatId, "typing");
+      await telegram.sendChatAction(chatId, "typing");
     } catch (error) {
       logger.warn(`[telegram] falha ao mostrar o indicador de escrita: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -441,12 +582,12 @@ var HELP_TEXT = [
 ].join("\n");
 var truncate = (text, limit = 4096) => text.length <= limit ? text : `${text.slice(0, limit - 1)}\u2026`;
 var short = (text, limit = 80) => text.length <= limit ? text : `${text.slice(0, limit - 1)}\u2026`;
-function createBridge({ host: host2, telegram: telegram2, store: store2, logger = console, typingIntervalMs = 4e3 }) {
+function createBridge({ host: host2, telegram, store, logger = console, typingIntervalMs = 4e3 }) {
   let state = emptyState();
-  let config = parseSettings({});
+  let config = parseBotSettings({});
   let pendingSequence = 0;
   const typing = createTypingIndicator({
-    telegram: telegram2,
+    telegram,
     isEnabled: () => config.typingIndicator,
     logger,
     intervalMs: typingIntervalMs
@@ -455,7 +596,7 @@ function createBridge({ host: host2, telegram: telegram2, store: store2, logger 
   const pendingChoices = /* @__PURE__ */ new Map();
   const pendingText = /* @__PURE__ */ new Map();
   const init = async () => {
-    state = await store2.load();
+    state = await store.load();
   };
   const getState = () => state;
   const getConfig = () => config;
@@ -466,13 +607,13 @@ function createBridge({ host: host2, telegram: telegram2, store: store2, logger 
     await persist();
   };
   const applySettings = (raw) => {
-    config = parseSettings(raw);
+    config = parseBotSettings(raw);
     if (!config.typingIndicator) typing.stopAll();
     return config;
   };
   const persist = async () => {
     try {
-      await store2.save(state);
+      await store.save(state);
     } catch (error) {
       logger.error(`[telegram] n\xE3o consegui guardar o estado: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -481,7 +622,7 @@ function createBridge({ host: host2, telegram: telegram2, store: store2, logger 
   const send = async (chatId, text, replyMarkup) => {
     typing.stop(chatId);
     try {
-      return await telegram2.sendMessage(chatId, truncate(text), replyMarkup);
+      return await telegram.sendMessage(chatId, truncate(text), replyMarkup);
     } catch (error) {
       logger.error(`[telegram] falha ao enviar mensagem: ${error instanceof Error ? error.message : String(error)}`);
       return null;
@@ -489,14 +630,14 @@ function createBridge({ host: host2, telegram: telegram2, store: store2, logger 
   };
   const answerCallback = async (callbackQueryId, text) => {
     try {
-      await telegram2.answerCallbackQuery(callbackQueryId, text);
+      await telegram.answerCallbackQuery(callbackQueryId, text);
     } catch (error) {
       logger.warn(`[telegram] falha ao responder ao callback: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
   const editMessage = async (chatId, messageId, text, replyMarkup) => {
     try {
-      await telegram2.editMessageText(chatId, messageId, truncate(text), replyMarkup);
+      await telegram.editMessageText(chatId, messageId, truncate(text), replyMarkup);
     } catch (error) {
       logger.warn(`[telegram] falha ao editar mensagem: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -832,8 +973,8 @@ var abortableSleep = (ms, signal) => new Promise((resolve) => {
   signal.addEventListener("abort", onAbort, { once: true });
 });
 async function runPoller({
-  telegram: telegram2,
-  bridge: bridge2,
+  telegram,
+  bridge,
   signal,
   logger = console,
   onUnauthorized,
@@ -863,7 +1004,7 @@ async function runPoller({
   };
   while (!signal.aborted) {
     try {
-      await telegram2.getMe(signal);
+      await telegram.getMe(signal);
       break;
     } catch (error) {
       if (await handleFailure(error, "getMe falhou") === "stop") return;
@@ -872,7 +1013,7 @@ async function runPoller({
   while (!signal.aborted) {
     let updates;
     try {
-      updates = await telegram2.getUpdates({ offset: bridge2.getState().offset, timeout: pollTimeout, signal });
+      updates = await telegram.getUpdates({ offset: bridge.getState().offset, timeout: pollTimeout, signal });
       backoff = baseBackoffMs;
     } catch (error) {
       if (await handleFailure(error, "polling falhou") === "stop") return;
@@ -884,72 +1025,12 @@ async function runPoller({
     }
     for (const update of updates) {
       if (signal.aborted) return;
-      await bridge2.handleUpdate(update);
+      await bridge.handleUpdate(update);
       if (Number.isFinite(update?.update_id)) {
-        await bridge2.setOffset(update.update_id + 1);
+        await bridge.setOffset(update.update_id + 1);
       }
     }
   }
-}
-
-// service/src/server.js
-import http from "node:http";
-var BODY_MAX = 1e6;
-var json = (res, status, body) => {
-  if (res.writableEnded) return;
-  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
-  res.end(JSON.stringify(body));
-};
-var readBody = (req) => new Promise((resolve, reject) => {
-  const chunks = [];
-  let size = 0;
-  req.on("data", (chunk) => {
-    size += chunk.length;
-    if (size > BODY_MAX) {
-      reject(Object.assign(new Error("body too large"), { tooLarge: true }));
-      req.destroy();
-      return;
-    }
-    chunks.push(chunk);
-  });
-  req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-  req.on("error", reject);
-});
-function createServiceServer({ bridge: bridge2, token, parseSessionEvent, logger = console }) {
-  return http.createServer(async (req, res) => {
-    if (req.headers.authorization !== `Bearer ${token}`) {
-      json(res, 401, { error: "unauthorized" });
-      return;
-    }
-    const url = new URL(req.url ?? "/", "http://127.0.0.1");
-    if (url.pathname === "/health") {
-      json(res, 200, { ok: true });
-      return;
-    }
-    if (url.pathname === "/session-events" && req.method === "POST") {
-      let body;
-      try {
-        body = await readBody(req);
-      } catch (error) {
-        json(res, error?.tooLarge ? 413 : 500, { ok: false, error: "could not read the request" });
-        return;
-      }
-      const request = parseSessionEvent(body);
-      if (!request) {
-        json(res, 400, { ok: false, error: "not a session event this service understands" });
-        return;
-      }
-      try {
-        const result = await bridge2.handleSessionEvent(request);
-        json(res, 200, result ?? { ok: true });
-      } catch (error) {
-        logger.error(`[telegram] falha ao tratar evento: ${error instanceof Error ? error.message : String(error)}`);
-        json(res, 200, { ok: false, error: "could not handle the session event" });
-      }
-      return;
-    }
-    json(res, 404, { error: "not-found" });
-  });
 }
 
 // service/src/telegram.js
@@ -1018,6 +1099,342 @@ function createTelegram({ token, baseUrl = "https://api.telegram.org", fetchImpl
   };
 }
 
+// service/src/bot-manager.js
+var bridgeSettings = (bot, typingIndicator) => ({
+  "allowed-users": bot.allowedUsers,
+  agent: bot.agent ?? "",
+  "typing-indicator": typingIndicator ? "true" : "false"
+});
+function createBotManager({
+  host: host2,
+  dataDir: dataDir2,
+  logger = console,
+  baseUrl = "https://api.telegram.org",
+  fetchImpl = fetch,
+  typingIntervalMs = 4e3,
+  telegramFactory,
+  runPollerImpl = runPoller,
+  onNoteChange
+}) {
+  const configStore = createConfigStore(path3.join(dataDir2, "config.json"));
+  const botsDir = path3.join(dataDir2, "bots");
+  const makeTelegram = telegramFactory ?? ((token) => createTelegram({ token, baseUrl, fetchImpl }));
+  let config = emptyConfig();
+  let started = false;
+  let note;
+  const runtimes = /* @__PURE__ */ new Map();
+  const statuses = /* @__PURE__ */ new Map();
+  const getPublicConfig = () => publicConfig(config, statuses);
+  const computeNote = () => {
+    if (config.bots.length === 0) return "Add a Telegram bot in the extension panel.";
+    const rejected = config.bots.filter((bot) => statuses.get(bot.id) === "invalid-token").map((bot) => `"${bot.name}"`);
+    if (rejected.length > 0) return `Telegram rejected the token for ${rejected.join(", ")}. Update it in the extension panel.`;
+    const failed = config.bots.filter((bot) => statuses.get(bot.id) === "error").map((bot) => `"${bot.name}"`);
+    if (failed.length > 0) return `The bot ${failed.join(", ")} stopped unexpectedly. Check the OpenChamber logs.`;
+    return null;
+  };
+  const syncNote = (force = false) => {
+    const next = computeNote();
+    if (!force && next === note) return;
+    note = next;
+    try {
+      const result = onNoteChange?.(next);
+      if (result && typeof result.catch === "function") {
+        result.catch((error) => logger.warn(`[telegram] n\xE3o consegui actualizar a nota: ${error instanceof Error ? error.message : String(error)}`));
+      }
+    } catch (error) {
+      logger.warn(`[telegram] n\xE3o consegui actualizar a nota: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+  const startRuntime = async (bot) => {
+    const stateStore = createStateStore(path3.join(botsDir, bot.id, "state.json"));
+    const telegram = makeTelegram(bot.token);
+    const bridge = createBridge({ host: host2, telegram, store: stateStore, logger, typingIntervalMs });
+    await bridge.init();
+    bridge.applySettings(bridgeSettings(bot, config.typingIndicator));
+    const runtime = { id: bot.id, bot, bridge, telegram, controller: new AbortController(), task: null, status: "running" };
+    runtimes.set(bot.id, runtime);
+    statuses.set(bot.id, "running");
+    runtime.task = Promise.resolve().then(() => runPollerImpl({
+      telegram,
+      bridge,
+      signal: runtime.controller.signal,
+      logger,
+      onUnauthorized: () => {
+        if (runtime.status !== "running") return;
+        runtime.status = "invalid-token";
+        statuses.set(bot.id, "invalid-token");
+        bridge.dispose();
+        syncNote();
+      }
+    })).catch((error) => {
+      if (runtime.status !== "running") return;
+      runtime.status = "error";
+      statuses.set(bot.id, "error");
+      logger.error(`[telegram] bot "${bot.name}" parou: ${error instanceof Error ? error.message : String(error)}`);
+      syncNote();
+    }).finally(() => {
+      if (runtime.status !== "running") return;
+      runtime.status = "error";
+      statuses.set(bot.id, "error");
+      logger.error(`[telegram] bot "${bot.name}" terminou inesperadamente.`);
+      syncNote();
+    });
+    return runtime;
+  };
+  const stopRuntime = async (id) => {
+    const runtime = runtimes.get(id);
+    if (!runtime) return;
+    runtimes.delete(id);
+    runtime.status = "stopped";
+    statuses.set(id, "stopped");
+    runtime.controller.abort();
+    runtime.bridge.dispose();
+    try {
+      await runtime.task;
+    } catch {
+    }
+  };
+  const start = async () => {
+    if (started) return;
+    started = true;
+    config = await configStore.load();
+    for (const bot of config.bots) {
+      statuses.set(bot.id, "starting");
+      try {
+        await startRuntime(bot);
+      } catch (error) {
+        statuses.set(bot.id, "error");
+        logger.error(`[telegram] n\xE3o consegui iniciar o bot "${bot.name}": ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    syncNote(true);
+  };
+  const addBot = async (input) => {
+    if (config.bots.length >= MAX_BOTS) throw new ConfigError(`At most ${MAX_BOTS} bots are supported.`);
+    const bot = createBot(input, { existingIds: config.bots.map((entry) => entry.id) });
+    const next = { ...config, bots: [...config.bots, bot] };
+    await configStore.save(next);
+    config = next;
+    statuses.set(bot.id, "starting");
+    try {
+      await startRuntime(bot);
+    } catch (error) {
+      statuses.set(bot.id, "error");
+      logger.error(`[telegram] n\xE3o consegui iniciar o bot "${bot.name}": ${error instanceof Error ? error.message : String(error)}`);
+    }
+    syncNote();
+    return getPublicConfig();
+  };
+  const updateBot = async (id, patch = {}) => {
+    const index = config.bots.findIndex((bot) => bot.id === id);
+    if (index < 0) throw new ConfigError("Bot not found.", 404);
+    const existing = config.bots[index];
+    const updated = applyBotUpdate(existing, patch);
+    const next = { ...config, bots: config.bots.map((bot, position) => position === index ? updated : bot) };
+    await configStore.save(next);
+    config = next;
+    const hasNewToken = typeof patch?.token === "string" && patch.token.trim().length > 0;
+    if (hasNewToken) {
+      await stopRuntime(id);
+      statuses.set(id, "starting");
+      try {
+        await startRuntime(updated);
+      } catch (error) {
+        statuses.set(id, "error");
+        logger.error(`[telegram] n\xE3o consegui reiniciar o bot "${updated.name}": ${error instanceof Error ? error.message : String(error)}`);
+      }
+    } else {
+      const runtime = runtimes.get(id);
+      if (runtime) {
+        runtime.bot = updated;
+        runtime.bridge.applySettings(bridgeSettings(updated, config.typingIndicator));
+      }
+    }
+    syncNote();
+    return getPublicConfig();
+  };
+  const removeBot = async (id) => {
+    const existing = config.bots.find((bot) => bot.id === id);
+    if (!existing) throw new ConfigError("Bot not found.", 404);
+    const next = { ...config, bots: config.bots.filter((bot) => bot.id !== id) };
+    await configStore.save(next);
+    config = next;
+    await stopRuntime(id);
+    statuses.delete(id);
+    await rm3(path3.join(botsDir, id), { recursive: true, force: true }).catch((error) => {
+      logger.warn(`[telegram] n\xE3o consegui apagar o estado do bot "${existing.name}": ${error instanceof Error ? error.message : String(error)}`);
+    });
+    syncNote();
+    return getPublicConfig();
+  };
+  const setTypingIndicator = async (value) => {
+    if (typeof value !== "boolean") throw new ConfigError("typingIndicator must be true or false.");
+    const next = { ...config, typingIndicator: value };
+    await configStore.save(next);
+    config = next;
+    for (const runtime of runtimes.values()) {
+      runtime.bridge.applySettings(bridgeSettings(runtime.bot, config.typingIndicator));
+    }
+    return getPublicConfig();
+  };
+  const handleSessionEvent = async (request) => {
+    for (const runtime of [...runtimes.values()]) {
+      try {
+        const result = await runtime.bridge.handleSessionEvent(request);
+        if (result && result.ok === false) return result;
+      } catch (error) {
+        logger.error(`[telegram] falha ao entregar evento ao bot "${runtime.bot.name}": ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    return { ok: true };
+  };
+  const stopAll = async () => {
+    for (const id of [...runtimes.keys()]) await stopRuntime(id);
+  };
+  return {
+    start,
+    getPublicConfig,
+    getNote: () => note,
+    addBot,
+    updateBot,
+    removeBot,
+    setTypingIndicator,
+    handleSessionEvent,
+    stopAll
+  };
+}
+
+// service/src/server.js
+import http from "node:http";
+var BODY_MAX = 1e6;
+var json = (res, status, body) => {
+  if (res.writableEnded) return;
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+  res.end(JSON.stringify(body));
+};
+var readBody = (req) => new Promise((resolve, reject) => {
+  const chunks = [];
+  let size = 0;
+  req.on("data", (chunk) => {
+    size += chunk.length;
+    if (size > BODY_MAX) {
+      reject(Object.assign(new Error("body too large"), { tooLarge: true }));
+      req.destroy();
+      return;
+    }
+    chunks.push(chunk);
+  });
+  req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+  req.on("error", reject);
+});
+var parseJsonObject = (text) => {
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+function createServiceServer({ manager: manager2, token, parseSessionEvent, logger = console }) {
+  const fail = (res, error) => {
+    const status = Number.isInteger(error?.status) && error.status >= 400 && error.status < 600 ? error.status : 500;
+    if (status >= 500) {
+      logger.error(`[telegram] erro no servi\xE7o: ${error instanceof Error ? error.message : String(error)}`);
+      json(res, 500, { error: "Internal error." });
+      return;
+    }
+    json(res, status, { error: error instanceof Error ? error.message : "Invalid request." });
+  };
+  return http.createServer(async (req, res) => {
+    if (req.headers.authorization !== `Bearer ${token}`) {
+      json(res, 401, { error: "unauthorized" });
+      return;
+    }
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    const method = req.method ?? "GET";
+    if (url.pathname === "/health" && method === "GET") {
+      json(res, 200, { ok: true });
+      return;
+    }
+    if (url.pathname === "/session-events" && method === "POST") {
+      let body;
+      try {
+        body = await readBody(req);
+      } catch (error) {
+        json(res, error?.tooLarge ? 413 : 500, { ok: false, error: "could not read the request" });
+        return;
+      }
+      const request = parseSessionEvent(body);
+      if (!request) {
+        json(res, 400, { ok: false, error: "not a session event this service understands" });
+        return;
+      }
+      try {
+        const result = await manager2.handleSessionEvent(request);
+        json(res, 200, result ?? { ok: true });
+      } catch (error) {
+        logger.error(`[telegram] falha ao tratar evento: ${error instanceof Error ? error.message : String(error)}`);
+        json(res, 200, { ok: false, error: "could not handle the session event" });
+      }
+      return;
+    }
+    if (url.pathname === "/config" && method === "GET") {
+      json(res, 200, manager2.getPublicConfig());
+      return;
+    }
+    if (url.pathname === "/config" && method === "PATCH") {
+      try {
+        const body = parseJsonObject(await readBody(req));
+        if (!body) {
+          json(res, 400, { error: "Invalid JSON body." });
+          return;
+        }
+        json(res, 200, await manager2.setTypingIndicator(body.typingIndicator));
+      } catch (error) {
+        fail(res, error);
+      }
+      return;
+    }
+    if (url.pathname === "/bots" && method === "POST") {
+      try {
+        const body = parseJsonObject(await readBody(req));
+        if (!body) {
+          json(res, 400, { error: "Invalid JSON body." });
+          return;
+        }
+        json(res, 200, await manager2.addBot(body));
+      } catch (error) {
+        fail(res, error);
+      }
+      return;
+    }
+    const botRoute = /^\/bots\/([^/]+)$/.exec(url.pathname);
+    if (botRoute && (method === "PUT" || method === "PATCH")) {
+      try {
+        const body = parseJsonObject(await readBody(req));
+        if (!body) {
+          json(res, 400, { error: "Invalid JSON body." });
+          return;
+        }
+        json(res, 200, await manager2.updateBot(decodeURIComponent(botRoute[1]), body));
+      } catch (error) {
+        fail(res, error);
+      }
+      return;
+    }
+    if (botRoute && method === "DELETE") {
+      try {
+        json(res, 200, await manager2.removeBot(decodeURIComponent(botRoute[1])));
+      } catch (error) {
+        fail(res, error);
+      }
+      return;
+    }
+    json(res, 404, { error: "not-found" });
+  });
+}
+
 // service/src/main.js
 var port = Number(process.env.OPENCHAMBER_SERVICE_PORT);
 var serviceToken = process.env.OPENCHAMBER_SERVICE_TOKEN ?? "";
@@ -1025,110 +1442,28 @@ if (!port || !serviceToken) {
   console.error("[telegram] OPENCHAMBER_SERVICE_PORT and OPENCHAMBER_SERVICE_TOKEN are required");
   process.exit(1);
 }
-var dataDir = process.env[OPENCHAMBER_SERVICE_DATA_DIR] || path2.join(os.tmpdir(), "openchamber-telegram");
+var dataDir = process.env[OPENCHAMBER_SERVICE_DATA_DIR] || path4.join(os.tmpdir(), "openchamber-telegram");
 var telegramApiBase = process.env.TELEGRAM_API_BASE || "https://api.telegram.org";
-var refreshMs = 5e3;
 var host = createServiceHost({ env: process.env });
-var store = createStateStore(path2.join(dataDir, "state.json"));
-var currentTelegram = null;
-var telegram = {
-  sendMessage: (...args) => {
-    if (!currentTelegram) throw new Error("Telegram token is not configured.");
-    return currentTelegram.sendMessage(...args);
-  },
-  sendChatAction: (...args) => {
-    if (!currentTelegram) throw new Error("Telegram token is not configured.");
-    return currentTelegram.sendChatAction(...args);
-  },
-  answerCallbackQuery: (...args) => {
-    if (!currentTelegram) throw new Error("Telegram token is not configured.");
-    return currentTelegram.answerCallbackQuery(...args);
-  },
-  editMessageText: (...args) => {
-    if (!currentTelegram) throw new Error("Telegram token is not configured.");
-    return currentTelegram.editMessageText(...args);
+var manager = createBotManager({
+  host,
+  dataDir,
+  logger: console,
+  baseUrl: telegramApiBase,
+  onNoteChange: async (note) => {
+    await host.needsConfiguration(note);
   }
-};
-var bridge = createBridge({ host, telegram, store, logger: console });
+});
 var stopping = false;
-var configuredToken = null;
-var invalidToken = null;
-var configurationNote = null;
-var pollerController = null;
-var pollerTask = null;
-var setNote = async (message) => {
-  if (configurationNote === message) return;
-  configurationNote = message;
-  try {
-    await host.needsConfiguration(message);
-  } catch (error) {
-    console.error(`[telegram] n\xE3o consegui actualizar a nota de configura\xE7\xE3o: ${error instanceof Error ? error.message : String(error)}`);
-  }
-};
-var stopPoller = () => {
-  if (pollerController) {
-    pollerController.abort();
-    pollerController = null;
-  }
-  pollerTask = null;
-};
-var startPoller = (token) => {
-  stopPoller();
-  const controller = new AbortController();
-  pollerController = controller;
-  const instance = currentTelegram;
-  pollerTask = runPoller({
-    telegram: instance,
-    bridge,
-    signal: controller.signal,
-    logger: console,
-    onUnauthorized: () => {
-      invalidToken = token;
-      bridge.dispose();
-      void setNote("Token do Telegram inv\xE1lido. Corrige o campo Token nas op\xE7\xF5es da extens\xE3o.");
-    }
-  }).catch((error) => {
-    console.error(`[telegram] polling terminou: ${error instanceof Error ? error.message : String(error)}`);
-  }).finally(() => {
-    if (pollerController === controller) {
-      pollerController = null;
-      pollerTask = null;
-    }
-  });
-};
-var refreshSettings = async () => {
-  let raw;
-  try {
-    raw = await host.readSettings();
-  } catch (error) {
-    console.error(`[telegram] n\xE3o consegui ler as op\xE7\xF5es: ${error instanceof Error ? error.message : String(error)}`);
-    return;
-  }
-  const parsed = bridge.applySettings(raw);
-  if (parsed.token !== configuredToken) {
-    stopPoller();
-    bridge.dispose();
-    configuredToken = parsed.token;
-    invalidToken = null;
-    currentTelegram = null;
-    if (parsed.token) currentTelegram = createTelegram({ token: parsed.token, baseUrl: telegramApiBase });
-  }
-  if (parsed.problem) {
-    stopPoller();
-    bridge.dispose();
-    await setNote(parsed.problem);
-    return;
-  }
-  if (invalidToken === parsed.token) return;
-  await setNote(null);
-  if (!pollerTask && currentTelegram) startPoller(parsed.token);
-};
 var server = null;
 var shutdown = async () => {
   if (stopping) return;
   stopping = true;
-  stopPoller();
-  bridge.dispose();
+  try {
+    await manager.stopAll();
+  } catch (error) {
+    console.error(`[telegram] falha ao parar os bots: ${error instanceof Error ? error.message : String(error)}`);
+  }
   if (server) {
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(() => resolve()));
@@ -1136,13 +1471,13 @@ var shutdown = async () => {
   process.exit(0);
 };
 server = createServiceServer({
-  bridge,
+  manager,
   token: serviceToken,
   parseSessionEvent: readSessionEventRequest,
   logger: console
 });
 try {
-  await bridge.init();
+  await manager.start();
   await new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(port, "127.0.0.1", resolve);
@@ -1153,14 +1488,3 @@ try {
 }
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
-await refreshSettings().catch((error) => {
-  console.error(`[telegram] n\xE3o consegui carregar as op\xE7\xF5es: ${error instanceof Error ? error.message : String(error)}`);
-});
-var refreshLoop = async () => {
-  while (!stopping) {
-    await new Promise((resolve) => setTimeout(resolve, refreshMs));
-    if (stopping) return;
-    await refreshSettings();
-  }
-};
-void refreshLoop();
