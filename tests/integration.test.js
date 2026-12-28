@@ -223,8 +223,8 @@ test('built service bridges Telegram messages and session events end to end', as
 
     const state = await waitFor(async () => {
       const parsed = JSON.parse(await readFile(path.join(dataDir, 'state.json'), 'utf8'));
-      return parsed.chats['100'] === 'ses_int_2' ? parsed : null;
-    }, { label: 'state mapping for the second session' });
+      return parsed.chats['100'] === 'ses_int_2' && parsed.offset >= 4 ? parsed : null;
+    }, { label: 'state mapping for the second session and saved offset' });
     assert.ok(state.offset >= 4);
 
     telegram.push({
