@@ -1,4 +1,8 @@
 node_modules/
+coverage/
+.superpowers/
+.env
+.env.*
 .DS_Store
 *.log
 
