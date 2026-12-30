@@ -18,6 +18,19 @@ const HELP_TEXT = [
 const truncate = (text, limit = 4096) => (text.length <= limit ? text : `${text.slice(0, limit - 1)}…`);
 const short = (text, limit = 80) => (text.length <= limit ? text : `${text.slice(0, limit - 1)}…`);
 
+// OpenChamber maps a missing OpenCode session to SESSION_FAILED with HTTP 404
+// and a "Session not found: ses_…" message, while direct callers may see
+// NOT_FOUND or NO_SESSION. Treat all of them as "the conversation is gone".
+const isMissingSessionError = (error) => {
+  const code = error?.code;
+  const message = typeof error?.message === 'string' ? error.message : '';
+  if (code === 'NOT_FOUND' || code === 'NO_SESSION') return true;
+  if (code === 'SESSION_FAILED' && (error?.status === 404 || /session not found/i.test(message))) return true;
+  return /session not found/i.test(message);
+};
+
+const isStaleRequestError = (error) => error?.status === 404 || error?.code === 'NOT_FOUND' || error?.code === 'NO_SESSION' || isMissingSessionError(error);
+
 export function createBridge({ host, telegram, store, logger = console, typingIntervalMs = 4000 }) {
   let state = emptyState();
   let config = parseBotSettings({});
@@ -121,8 +134,7 @@ export function createBridge({ host, telegram, store, logger = console, typingIn
     try {
       await host.sessions.send(sessionId, prompt);
     } catch (error) {
-      const code = error?.code;
-      if (code === 'NOT_FOUND' || code === 'NO_SESSION') {
+      if (isMissingSessionError(error)) {
         delete state.chats[chatId];
         await persist();
         await startSession(chatId, prompt);
@@ -148,7 +160,7 @@ export function createBridge({ host, telegram, store, logger = console, typingIn
       typing.start(chatId);
     } catch (error) {
       pendingText.delete(chatId);
-      if (error?.code === 'NOT_FOUND' || error?.code === 'NO_SESSION') {
+      if (isStaleRequestError(error)) {
         await sendToSession(chatId, pending.sessionId, text);
         return;
       }

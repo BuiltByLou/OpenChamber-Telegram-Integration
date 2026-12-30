@@ -774,6 +774,14 @@ var HELP_TEXT = [
 ].join("\n");
 var truncate = (text, limit = 4096) => text.length <= limit ? text : `${text.slice(0, limit - 1)}\u2026`;
 var short = (text, limit = 80) => text.length <= limit ? text : `${text.slice(0, limit - 1)}\u2026`;
+var isMissingSessionError = (error) => {
+  const code = error?.code;
+  const message = typeof error?.message === "string" ? error.message : "";
+  if (code === "NOT_FOUND" || code === "NO_SESSION") return true;
+  if (code === "SESSION_FAILED" && (error?.status === 404 || /session not found/i.test(message))) return true;
+  return /session not found/i.test(message);
+};
+var isStaleRequestError = (error) => error?.status === 404 || error?.code === "NOT_FOUND" || error?.code === "NO_SESSION" || isMissingSessionError(error);
 function createBridge({ host: host2, telegram, store, logger = console, typingIntervalMs = 4e3 }) {
   let state = emptyState();
   let config = parseBotSettings({});
@@ -863,8 +871,7 @@ function createBridge({ host: host2, telegram, store, logger = console, typingIn
     try {
       await host2.sessions.send(sessionId, prompt);
     } catch (error) {
-      const code = error?.code;
-      if (code === "NOT_FOUND" || code === "NO_SESSION") {
+      if (isMissingSessionError(error)) {
         delete state.chats[chatId];
         await persist();
         await startSession(chatId, prompt);
@@ -889,7 +896,7 @@ function createBridge({ host: host2, telegram, store, logger = console, typingIn
       typing.start(chatId);
     } catch (error) {
       pendingText.delete(chatId);
-      if (error?.code === "NOT_FOUND" || error?.code === "NO_SESSION") {
+      if (isStaleRequestError(error)) {
         await sendToSession(chatId, pending.sessionId, text);
         return;
       }

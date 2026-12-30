@@ -185,6 +185,56 @@ test('a stale session mapping is replaced when send reports NOT_FOUND', async ()
   assert.deepEqual(bridge.getState().chats, { '100': 'ses_2' });
 });
 
+test('a deleted session reported as SESSION_FAILED 404 starts a new conversation instead of showing an error', async () => {
+  let failSend = true;
+  const { bridge, hostCalls, telegram } = await setup({
+    host: {
+      send: async () => {
+        if (failSend) {
+          failSend = false;
+          throw Object.assign(new Error('Session not found: ses_deleted'), { code: 'SESSION_FAILED', status: 404 });
+        }
+        return { sent: true };
+      },
+    },
+  });
+  await bridge.handleUpdate(message({ updateId: 1, text: 'primeira' }));
+  await bridge.handleUpdate(message({ updateId: 2, text: 'https://tiktok.com/recipe/2' }));
+  const starts = hostCalls.filter((call) => call.method === 'start');
+  assert.equal(starts.length, 2);
+  assert.equal(starts[1].input.prompt, 'https://tiktok.com/recipe/2');
+  assert.deepEqual(bridge.getState().chats, { '100': 'ses_2' });
+  assert.equal(telegram.calls.some((call) => call.method === 'sendMessage' && /Não consegui enviar/.test(call.text)), false);
+});
+
+test('a stale pending text question reported as SESSION_FAILED 404 falls back to sending the message', async () => {
+  const { bridge, hostCalls, telegram } = await setup({
+    host: {
+      answerForm: async () => {
+        throw Object.assign(new Error('This request is no longer waiting for an answer'), { code: 'SESSION_FAILED', status: 404 });
+      },
+    },
+  });
+  await bridge.handleUpdate(message({ updateId: 1, text: 'primeira' }));
+  await bridge.handleSessionEvent(sessionEvent({
+    type: 'question-asked',
+    question: { kind: 'form', id: 'form_gone' },
+    content: {
+      type: 'question-asked',
+      sessionTitle: null,
+      ask: {
+        kind: 'form',
+        id: 'form_gone',
+        title: 'Nome do prato?',
+        fields: [{ key: 'dish', type: 'string', title: 'Prato', description: null, required: true }],
+      },
+    },
+  }));
+  await bridge.handleUpdate(message({ updateId: 2, text: 'Bacalhau' }));
+  assert.deepEqual(hostCalls.at(-1), { method: 'send', sessionId: 'ses_1', prompt: 'Bacalhau' });
+  assert.equal(telegram.calls.some((call) => call.method === 'sendMessage' && /Não consegui enviar a resposta/.test(call.text)), false);
+});
+
 test('/new clears the chat mapping and the next message starts another session', async () => {
   const { bridge, hostCalls, telegram } = await setup();
   await bridge.handleUpdate(message({ updateId: 1, text: 'primeira' }));
